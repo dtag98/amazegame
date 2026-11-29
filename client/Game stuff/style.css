@@ -1,0 +1,71 @@
+body {
+  margin: 0;
+  background: #c3d8e7;
+  color: #182831;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+#view {
+  position: fixed;
+  inset: 0;
+}
+
+#view canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#stamina {
+  position: fixed;
+  bottom: 1.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 120px;
+  max-width: calc(100% - 2rem);
+  height: 5px;
+  appearance: none;
+  border: 0;
+  background: #182831;
+  pointer-events: none;
+}
+
+#stamina::-webkit-progress-bar {
+  background: #182831;
+}
+
+#stamina::-webkit-progress-value {
+  background: #53cbc0;
+}
+
+#stamina::-moz-progress-bar {
+  background: #53cbc0;
+}
+
+#controls {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 1.5rem;
+  background: #f6f4ed;
+  border: 1px solid #a7b6bf;
+  border-radius: 0.5rem;
+}
+
+h1 {
+  margin: 0;
+}
+
+button {
+  padding: 0.6rem 1rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+#status:empty {
+  display: none;
+}
