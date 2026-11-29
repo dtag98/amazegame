@@ -1,0 +1,101 @@
+import * as THREE from 'three';
+
+function tileTexture(background, grout, columns, rows, staggered = false) {
+  const tile = document.createElement('canvas');
+  tile.width = 128;
+  tile.height = 128;
+  const context = tile.getContext('2d');
+  const width = tile.width / columns;
+  const height = tile.height / rows;
+
+  context.fillStyle = grout;
+  context.fillRect(0, 0, tile.width, tile.height);
+  context.fillStyle = background;
+  for (let row = 0; row < rows; row++) {
+    const offset = staggered && row % 2 ? width / 2 : 0;
+    for (let column = -1; column < columns; column++) {
+      context.fillRect(column * width + offset + 1, row * height + 1, width - 2, height - 2);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(tile);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+function wallGeometry({ columns, rows, walls }, height) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  function quad(vertices, uAxis, vAxis) {
+    const start = positions.length / 3;
+    for (const vertex of vertices) {
+      positions.push(...vertex);
+      uvs.push(vertex[uAxis], vertex[vAxis]);
+    }
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  }
+
+  for (let row = 0; row < rows.length; row++) {
+    const { min: north, max: south } = rows[row];
+    for (let column = 0; column < columns.length; column++) {
+      if (!walls[row][column]) continue;
+      const { min: west, max: east } = columns[column];
+      const bottomNW = [west, 0, north];
+      const bottomNE = [east, 0, north];
+      const bottomSE = [east, 0, south];
+      const bottomSW = [west, 0, south];
+      const topNW = [west, height, north];
+      const topNE = [east, height, north];
+      const topSE = [east, height, south];
+      const topSW = [west, height, south];
+
+      quad([topSW, topSE, topNE, topNW], 0, 2);
+      if (!walls[row - 1]?.[column]) quad([bottomNE, bottomNW, topNW, topNE], 0, 1);
+      if (!walls[row + 1]?.[column]) quad([bottomSW, bottomSE, topSE, topSW], 0, 1);
+      if (!walls[row][column - 1]) quad([bottomNW, bottomSW, topSW, topNW], 2, 1);
+      if (!walls[row][column + 1]) quad([bottomSE, bottomNE, topNE, topSE], 2, 1);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function createScene(maze, wallHeight) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xc3d8e7);
+  scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xdce1e8, 0.75));
+
+  const wallTexture = tileTexture('#b4a089', '#796a5d', 2, 4, true);
+  const wallMaterial = new THREE.MeshStandardMaterial({ map: wallTexture, roughness: 1 });
+  scene.add(new THREE.Mesh(wallGeometry(maze, wallHeight), wallMaterial));
+
+  const { minX, maxX, minZ, maxZ } = maze.bounds;
+  const width = maxX - minX;
+  const length = maxZ - minZ;
+  const floorTexture = tileTexture('#5c7780', '#344d55', 2, 2);
+  floorTexture.repeat.set(width, length);
+  const floorMaterial = new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 1 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, length), floorMaterial);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
+  scene.add(floor);
+
+  const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 1 });
+  const ceiling = new THREE.Mesh(floor.geometry, ceilingMaterial);
+  ceiling.rotation.x = Math.PI / 2;
+  ceiling.position.copy(floor.position);
+  ceiling.position.y = wallHeight;
+  scene.add(ceiling);
+
+  return scene;
+}
