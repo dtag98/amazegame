@@ -1,9 +1,10 @@
 import { PCFSoftShadowMap, PerspectiveCamera, WebGLRenderer } from 'three';
+import { createExplorationSuit } from '../src/exploration-suit.js';
 import { createEnemy } from './enemy.js';
 import { layout } from './layout.js';
 import { createMaze, dimensions, movePlayer } from './maze.js';
 import { createMinimap, debugSettings } from './minimap.js';
-import { createEnemyModel, createScene } from './scene.js';
+import { createScene } from './scene.js';
 import { choosePlayerSpawn } from './spawn.js';
 import { createSprint } from './sprint.js';
 import './style.css';
@@ -18,6 +19,7 @@ const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
 const heldKeys = new Set();
 const mouseSensitivity = 0.002;
 const pitchLimit = Math.PI / 2 - 0.01;
+const revealedHeadTilt = Math.PI / 24;
 
 function startPlaytest() {
   const maze = createMaze(layout);
@@ -47,8 +49,7 @@ function startPlaytest() {
   const camera = new PerspectiveCamera(75, 1, 0.05, 120);
   camera.rotation.order = 'YXZ';
   const scene = createScene(maze, dimensions.wallHeight, camera);
-  const enemyModel = createEnemyModel();
-  enemyModel.rotation.order = 'YXZ';
+  const { root: enemyModel, helmet: enemyHelmet } = createExplorationSuit({ height: 1.7 });
   scene.add(enemyModel);
   const minimap = createMinimap(maze, debugSettings, { getEnemy: () => enemy, reset: resetSpawns });
   minimap?.setPlaying(false);
@@ -129,7 +130,9 @@ function startPlaytest() {
       enemyModel.position.x = enemy.position.x;
       enemyModel.position.z = enemy.position.z;
       enemyModel.rotation.y = enemy.yaw;
-      enemyModel.rotation.x = enemy.pitch;
+      enemyHelmet.rotation.x = enemy.pitch;
+      const revealed = enemy.state === 'chasing' || enemy.state === 'searching';
+      enemyHelmet.rotation.z = revealed ? revealedHeadTilt : 0;
       minimap?.update(position, enemy, playing, now);
     }
 
