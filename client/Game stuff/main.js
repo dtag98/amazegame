@@ -1,7 +1,10 @@
 import { PerspectiveCamera, WebGLRenderer } from 'three';
-import { layout, spawn } from './layout.js';
+import { createEnemy } from './enemy.js';
+import { layout } from './layout.js';
 import { createMaze, dimensions, movePlayer } from './maze.js';
-import { createScene } from './scene.js';
+import { createMinimap, debugSettings } from './minimap.js';
+import { createEnemyModel, createScene } from './scene.js';
+import { choosePlayerSpawn } from './spawn.js';
 import { createSprint } from './sprint.js';
 import './style.css';
 
@@ -18,17 +21,38 @@ const pitchLimit = Math.PI / 2 - 0.01;
 
 function startPlaytest() {
   const maze = createMaze(layout);
-  const position = maze.cellCenter(spawn.row, spawn.column);
-  const sprint = createSprint();
+  let spawn;
+  let position;
+  let sprint;
+  let enemy;
+  let yaw;
+  let pitch;
+  const players = [];
+
+  function resetSpawns() {
+    spawn = choosePlayerSpawn(layout, maze, dimensions.playerRadius, Math.random, spawn);
+    position = spawn.position;
+    players[0] = position;
+    yaw = spawn.yaw;
+    pitch = 0;
+    sprint = createSprint();
+    enemy = createEnemy({ layout, maze, player: position });
+    heldKeys.clear();
+  }
+
+  resetSpawns();
   const renderer = new WebGLRenderer({ antialias: true });
   const scene = createScene(maze, dimensions.wallHeight);
+  const enemyModel = createEnemyModel();
+  enemyModel.rotation.order = 'YXZ';
+  const minimap = createMinimap(maze, debugSettings, { getEnemy: () => enemy, reset: resetSpawns });
+  minimap?.setPlaying(false);
+  scene.add(enemyModel);
   const camera = new PerspectiveCamera(75, 1, 0.05, 120);
   camera.rotation.order = 'YXZ';
   const canvas = renderer.domElement;
   view.append(canvas);
 
-  let yaw = spawn.yaw;
-  let pitch = 0;
   const isPlaying = () => document.pointerLockElement === canvas;
 
   function resize() {
@@ -54,6 +78,7 @@ function startPlaytest() {
   document.addEventListener('pointerlockchange', () => {
     heldKeys.clear();
     controls.hidden = isPlaying();
+    minimap?.setPlaying(isPlaying());
     if (!isPlaying()) {
       staminaBar.hidden = true;
       startButton.focus();
@@ -79,11 +104,12 @@ function startPlaytest() {
   renderer.setAnimationLoop(now => {
     const elapsed = Math.min((now - lastFrame) / 1000, 0.05);
     lastFrame = now;
+    const playing = isPlaying();
     const forward = Number(heldKeys.has('KeyW')) - Number(heldKeys.has('KeyS'));
     const strafe = Number(heldKeys.has('KeyD')) - Number(heldKeys.has('KeyA'));
     const magnitude = Math.hypot(forward, strafe);
 
-    const move = isPlaying() && magnitude > 0 ? distance => {
+    const move = playing && magnitude > 0 ? distance => {
       const dx = (Math.cos(yaw) * strafe - Math.sin(yaw) * forward) * distance / magnitude;
       const dz = (-Math.sin(yaw) * strafe - Math.cos(yaw) * forward) * distance / magnitude;
       const { x, z } = position;
@@ -93,7 +119,17 @@ function startPlaytest() {
     sprint.update(elapsed, heldKeys.has('ShiftLeft'), move);
     const stamina = sprint.fraction;
     staminaBar.value = stamina;
-    staminaBar.hidden = !isPlaying() || stamina >= 1;
+    staminaBar.hidden = !playing || stamina >= 1;
+
+    enemyModel.visible = Boolean(enemy);
+    if (enemy) {
+      if (playing) enemy.update(elapsed, players, yaw);
+      enemyModel.position.x = enemy.position.x;
+      enemyModel.position.z = enemy.position.z;
+      enemyModel.rotation.y = enemy.yaw;
+      enemyModel.rotation.x = enemy.pitch;
+      minimap?.update(position, enemy, playing, now);
+    }
 
     camera.position.set(position.x, dimensions.eyeHeight, position.z);
     camera.rotation.set(pitch, yaw, 0);

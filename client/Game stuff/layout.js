@@ -37,5 +37,3 @@ export const layout = Object.freeze([
   '#.....#.##.#.....#........#.....#.#',
   '###################################',
 ]);
-
-export const spawn = Object.freeze({ row: 1, column: 1, yaw: -Math.PI / 2 });
