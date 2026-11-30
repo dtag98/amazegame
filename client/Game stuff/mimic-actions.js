@@ -1,0 +1,121 @@
+import { distanceBetween, routeDistance, sameCell } from './navigation.js';
+
+export function sampleRange([min, max], random) {
+  return min + (max - min) * random();
+}
+
+export function selectAction(actions, previous, random) {
+  const enabled = Object.entries(actions).filter(([, { weight }]) => weight > 0);
+  const alternatives = enabled.filter(([name]) => name !== previous);
+  const candidates = alternatives.length ? alternatives : enabled;
+  if (candidates.length === 0) return 'observing';
+  let roll = random() * candidates.reduce((total, [, { weight }]) => total + weight, 0);
+  for (const [name, { weight }] of candidates) {
+    if (roll < weight) return name;
+    roll -= weight;
+  }
+  return candidates.at(-1)[0];
+}
+
+export function keepsSeparation(from, to, player, separation) {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const lengthSquared = dx * dx + dz * dz;
+  const dot = (player.x - from.x) * dx + (player.z - from.z) * dz;
+  const startDistance = distanceBetween(from, player);
+  if (startDistance < separation) return dot <= 0 && lengthSquared > 0;
+  const t = lengthSquared ? Math.max(0, Math.min(1, dot / lengthSquared)) : 0;
+  return Math.hypot(from.x + t * dx - player.x, from.z + t * dz - player.z) >= separation;
+}
+
+export function findPassingRoute(maze, position, player, settings) {
+  const distance = distanceBetween(position, player);
+  const { passRange, passOffset, passBeyond, separation } = settings;
+  if (distance < separation || distance > passRange || !maze.hasClearSegment(position, player)) return null;
+
+  const dx = (player.x - position.x) / distance;
+  const dz = (player.z - position.z) / distance;
+  for (const side of [1, -1]) {
+    const sx = -dz * passOffset * side;
+    const sz = dx * passOffset * side;
+    const beyond = { x: player.x + dx * passBeyond, z: player.z + dz * passBeyond };
+    const route = [
+      { x: position.x + sx, z: position.z + sz },
+      { x: beyond.x + sx, z: beyond.z + sz },
+      beyond,
+    ];
+    let from = position;
+    const clear = route.every(to => {
+      const valid = maze.hasClearSegment(from, to, settings.radius) &&
+        keepsSeparation(from, to, player, separation);
+      from = to;
+      return valid;
+    });
+    if (clear) return route.map(point => ({ point }));
+  }
+  return null;
+}
+
+// Include the distance from the player's actual position to its grid anchor.
+export function playerDistances(navigation, player, cache = {}) {
+  const anchor = navigation.cellAt(player);
+  if (!cache.search || !sameCell(anchor, cache.anchor)) {
+    cache.anchor = anchor;
+    cache.search = navigation.search(anchor);
+  }
+  const search = cache.search;
+  const offset = anchor ? distanceBetween(navigation.center(anchor), player) : 0;
+  return cell => cell ? search.distanceTo(cell) + offset : Infinity;
+}
+
+export function createMimicAction({
+  name, maze, navigation, position, player, fromPlayer, settings, random, strict = false, destination = null,
+}) {
+  const action = settings.actions[name];
+  const makeAction = (selected, route = []) => ({
+    name: selected,
+    route,
+    remaining: sampleRange(settings.actions[selected].duration, random),
+    blocked: 0,
+    recoveryAttempted: false,
+  });
+  if (name === 'observing') return makeAction(name);
+  if (name === 'following') {
+    return { ...makeAction(name), gap: sampleRange(action.distance, random) };
+  }
+
+  if (name === 'passing') {
+    const route = findPassingRoute(maze, position, player, settings);
+    if (route?.every(({ point }) => fromPlayer(navigation.cellAt(point)) <= settings.mimicLeash)) {
+      const passing = makeAction(name, route);
+      passing.remaining = Math.max(passing.remaining, routeDistance(position, route) / settings.walkSpeed);
+      return passing;
+    }
+    if (strict) return null;
+    name = 'exploring';
+  }
+
+  const anchor = navigation.cellAt(position, settings.radius);
+  const minimumDistance = name === 'retreating' ? fromPlayer(anchor) : 0;
+  const routes = navigation.search(anchor, (cell, from) => {
+    const distance = fromPlayer(cell);
+    return distance >= minimumDistance && distance <= settings.mimicLeash &&
+      keepsSeparation(navigation.center(from), navigation.center(cell), player, settings.separation);
+  });
+  const [min, max] = settings.actions[name].distance;
+  const candidates = routes.cells().filter(cell => {
+    const distance = routes.distanceTo(cell);
+    if (destination) return sameCell(cell, destination);
+    if (!(distance > 0 && distance >= min && distance <= max)) return false;
+    if (name === 'hesitating') return navigation.isIntersection(cell);
+    if (name === 'retreating') return fromPlayer(cell) > fromPlayer(anchor);
+    return true;
+  });
+  if (candidates.length === 0) return strict ? null : makeAction('observing');
+
+  const goal = candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))];
+  return {
+    ...makeAction(name, routes.routeTo(goal).map(cell => ({ cell, point: navigation.center(cell) }))),
+    destination: goal,
+  };
+}

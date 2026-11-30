@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { layout, spawn } from './layout.js';
+import { layout } from './layout.js';
 import { createMaze, dimensions, movePlayer } from './maze.js';
 
 const radius = dimensions.playerRadius;
+const spawn = { row: 1, column: 1 };
 const cornerLayout = [
   '#######',
   '#.....#',

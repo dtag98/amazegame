@@ -1,0 +1,601 @@
+import { movePlayer } from './maze.js';
+import { createMimicAction, keepsSeparation, playerDistances, sampleRange, selectAction } from './mimic-actions.js';
+import { createNavigation, distanceBetween, routeDistance, sameCell } from './navigation.js';
+import { createSearch, searchSettings } from './search.js';
+import { chooseSocial, createMotionHistory, createSocialAction, socialSettings } from './social.js';
+import { sprintSettings } from './sprint.js';
+
+export const enemySettings = Object.freeze({
+  radius: 0.18,
+  spawnPathDistance: 18,
+  spawnStraightDistance: 8,
+  repathInterval: 0.25,
+  farApproachSpeed: 2,
+  walkSpeed: sprintSettings.walkSpeed,
+  sprintSpeed: sprintSettings.sprintSpeed,
+  fastApproachDistance: 5,
+  slowApproachDistance: 20,
+  mimicTriggerDistance: 5,
+  mimicDurationMin: 5,
+  mimicDurationMax: 15,
+  attackDistance: 5,
+  attackWait: 5,
+  mimicLeash: 12,
+  separation: 0.65,
+  blockedTimeout: 0.75,
+  turnSpeed: Math.PI * 2,
+  passRange: 4,
+  passOffset: 0.75,
+  passBeyond: 2,
+  actions: {
+    following: { weight: 25, duration: [1.5, 3], distance: [2, 4] },
+    exploring: { weight: 25, duration: [2, 4], distance: [3, 8] },
+    passing: { weight: 10, duration: [2, 4] },
+    observing: { weight: 15, duration: [0.5, 1.3] },
+    hesitating: { weight: 10, duration: [3, 3], distance: [0, 6], pause: [0.4, 1] },
+    retreating: { weight: 10, duration: [1, 2.5], distance: [1.5, 6] },
+    sprinting: { weight: 5, duration: [0.5, 1.25], distance: [1.5, 6] },
+  },
+  chaseSpeed: 6,
+  chaseStopDistance: 0.65,
+  social: socialSettings,
+  search: searchSettings,
+});
+
+const waypointTolerance = 1e-7;
+
+export function approachSpeed(distance, settings = enemySettings) {
+  const range = settings.slowApproachDistance - settings.fastApproachDistance;
+  const progress = Math.max(0, Math.min(1, (settings.slowApproachDistance - distance) / range));
+  return settings.farApproachSpeed + progress * (settings.walkSpeed - settings.farApproachSpeed);
+}
+
+function chooseSpawn(navigation, player, settings, random) {
+  const playerCell = navigation.cellAt(player);
+  const search = navigation.search(playerCell);
+  const candidates = [];
+  let fallback = null;
+  let farthest = 0;
+  for (const cell of search.cells()) {
+    const pathDistance = search.distanceTo(cell);
+    if (pathDistance === 0) continue;
+    const center = navigation.center(cell);
+    if (pathDistance > farthest) {
+      fallback = center;
+      farthest = pathDistance;
+    }
+    if (pathDistance >= settings.spawnPathDistance &&
+        distanceBetween(center, player) >= settings.spawnStraightDistance) candidates.push(center);
+  }
+  return candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))] ?? fallback;
+}
+
+function followRoute(maze, position, route, budget, radius, canStep) {
+  let moved = 0;
+  while (route.length > 0) {
+    const { point } = route[0];
+    const distance = distanceBetween(position, point);
+    if (distance <= waypointTolerance) {
+      route.shift();
+      continue;
+    }
+    if (budget <= waypointTolerance) break;
+
+    let step = Math.min(distance, budget);
+    const before = { ...position };
+    const endpoint = length => ({
+      x: before.x + (point.x - before.x) * length / distance,
+      z: before.z + (point.z - before.z) * length / distance,
+    });
+    if (canStep && !canStep(before, endpoint(step))) {
+      let low = 0;
+      let high = step;
+      while (high - low > waypointTolerance) {
+        const middle = (low + high) / 2;
+        if (canStep(before, endpoint(middle))) low = middle;
+        else high = middle;
+      }
+      step = low;
+    }
+    const end = endpoint(step);
+    if (step <= waypointTolerance) return { moved, blocked: true };
+    movePlayer(maze, position, end.x - before.x, end.z - before.z, radius);
+    if (canStep && !canStep(before, position)) {
+      Object.assign(position, before);
+      return { moved, blocked: true };
+    }
+    const progress = distanceBetween(before, position);
+    moved += progress;
+    if (distanceBetween(position, point) > waypointTolerance) {
+      return { moved, blocked: progress <= waypointTolerance };
+    }
+    route.shift();
+    budget -= step;
+  }
+  return { moved, blocked: false };
+}
+
+export const enemyStates = Object.freeze(['approaching', 'mimicking', 'chasing', 'searching']);
+
+export function createEnemy({ layout, maze, player, settings = enemySettings, random = Math.random }) {
+  const navigation = createNavigation(layout, maze);
+  const position = chooseSpawn(navigation, player, settings, random);
+  if (!position) return null;
+
+  let state = 'approaching';
+  let mimicDuration = 0;
+  let mimicElapsed = 0;
+  let untilRepath = 0;
+  let target = null;
+  let route = [];
+  let pathGoal = null;
+  let routeDirty = true;
+  let directRoute = false;
+  let action = null;
+  let previousAction = null;
+  let fromPlayer = null;
+  let distanceSource = null;
+  let yaw = 0;
+  let pitch = 0;
+  let override = null;
+  let frozen = false;
+  let retryIn = 0;
+  let blocked = false;
+  let speed = 0;
+  let diagnosticPath = null;
+  const leashField = {};
+  let motion = createMotionHistory(settings.social);
+  let lastSocial = null;
+  let closeReacted = false;
+  let lastKnown = null;
+  let lostSight = 0;
+  let searchTime = 0;
+  let searchBlocked = 0;
+  let searchPlan = null;
+  let searchExhausted = false;
+  let reason = 'Spawned and began approaching';
+
+  function updateRoute(check) {
+    if (!target) {
+      route = [];
+      routeDirty = true;
+      return;
+    }
+    const directTarget = directRoute && route[0]?.point;
+    if (!check && !routeDirty && (!directTarget || distanceBetween(directTarget, target) === 0)) return;
+
+    if (maze.hasClearSegment(position, target, settings.radius)) {
+      route = [{ point: { ...target } }];
+      directRoute = true;
+      routeDirty = false;
+      return;
+    }
+
+    const goal = navigation.cellAt(target);
+    const next = route[0];
+    const keepLeg = next?.cell && maze.hasClearSegment(position, next.point, settings.radius);
+    if (routeDirty || directRoute || !sameCell(goal, pathGoal) || next && !keepLeg) {
+      const anchor = navigation.cellAt(position, settings.radius);
+      let cells = goal && navigation.search(anchor).routeTo(goal);
+      if (goal && keepLeg && !sameCell(anchor, next.cell)) {
+        const committed = navigation.search(next.cell).routeTo(goal);
+        if (committed && (!cells || committed.length <= cells.length)) cells = committed;
+      }
+      route = cells?.map(cell => ({ cell, point: navigation.center(cell) })) ?? [];
+      pathGoal = goal;
+    } else if (route.length > 0 && !route.at(-1).cell) {
+      route.pop();
+    }
+    const last = route.at(-1)?.point;
+    if (last && maze.hasClearSegment(last, target, settings.radius)) route.push({ point: { ...target } });
+    directRoute = false;
+    routeDirty = false;
+  }
+
+  function face(dx, dz, elapsed) {
+    if (Math.hypot(dx, dz) <= waypointTolerance) return;
+    const desired = Math.atan2(dx, dz);
+    const difference = Math.atan2(Math.sin(desired - yaw), Math.cos(desired - yaw));
+    const limit = settings.turnSpeed * elapsed;
+    yaw += Math.max(-limit, Math.min(limit, difference));
+    yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+  }
+
+  function changeState(next, why) {
+    state = next;
+    reason = why;
+    action = null;
+    previousAction = null;
+    fromPlayer = null;
+    route = [];
+    directRoute = false;
+    routeDirty = true;
+    retryIn = 0;
+    blocked = false;
+    pitch = 0;
+    searchBlocked = 0;
+    searchPlan = null;
+    searchTime = 0;
+    searchExhausted = false;
+    if (next !== 'searching') lostSight = 0;
+    if (next === 'approaching') lastKnown = null;
+    if (next === 'mimicking') {
+      mimicDuration = sampleRange([settings.mimicDurationMin, settings.mimicDurationMax], random);
+      mimicElapsed = 0;
+      lastSocial = null;
+      closeReacted = false;
+    } else if (next === 'searching') {
+      motion = createMotionHistory(settings.social);
+      searchTime = sampleRange(settings.search.duration, random);
+      searchPlan = createSearch({ navigation, maze, position, lastKnown, settings, random });
+    }
+  }
+
+  function beginAction(name, strict = false, destination, why = null) {
+    if (Object.hasOwn(settings.social.actions, name)) {
+      const visible = distanceBetween(position, target) <= settings.social.range &&
+        maze.hasClearSegment(position, target);
+      action = visible ? createSocialAction({
+        name, maze, navigation, position, player: target, copy: motion.detect(position).copy, settings, random,
+      }) : null;
+      lastSocial = name;
+      if (!action && !strict && visible) {
+        action = createSocialAction({ name: 'staring', maze, navigation, position, player: target,
+          copy: [], settings, random });
+        action.remaining = Math.max(action.remaining, settings.social.cooldown);
+      }
+      if (action) previousAction = action.name;
+      else retryIn = settings.social.cooldown;
+      reason = !action || action.name !== name ? `No safe ${name} interaction` : (why ?? `Selected ${name}`);
+      return;
+    }
+    action = createMimicAction({
+      name, maze, navigation, position, player: target, fromPlayer, settings, random, strict, destination,
+    });
+    if (action) previousAction = action.name;
+    if (!action) retryIn = settings.repathInterval;
+    if (name === 'following') routeDirty = true;
+    reason = !action || action.name !== name ? `No safe ${name} route` : (why ?? `Selected ${name}`);
+  }
+
+  function updateDistanceSource() {
+    if (!distanceSource || distanceBetween(distanceSource, target) > 0.05 || !fromPlayer) {
+      fromPlayer = playerDistances(navigation, target, leashField);
+      distanceSource = { ...target };
+    }
+  }
+
+  function move(routeToFollow, budget, elapsed, separate, faceMovement = true) {
+    const before = { ...position };
+    const canStep = separate ? (from, to) => keepsSeparation(from, to, target, settings.separation) : undefined;
+    const result = followRoute(maze, position, routeToFollow, budget, settings.radius, canStep);
+    speed = elapsed > 0 ? result.moved / elapsed : 0;
+    blocked = result.blocked && result.moved <= waypointTolerance;
+    if (faceMovement) face(position.x - before.x, position.z - before.z, elapsed);
+  }
+
+  function runSocial(elapsed) {
+    const gesture = action;
+    const { name } = gesture;
+    const canLoseSight = name === 'peeking' || name === 'fake-departure' || name === 'startled-sprint';
+    const heading = () => face(target.x - position.x, target.z - position.z, elapsed);
+    if (!canLoseSight && !maze.hasClearSegment(position, target)) {
+      action = null;
+      retryIn = settings.social.cooldown;
+      reason = 'Lost sight during a social interaction';
+      return;
+    }
+    gesture.elapsed += elapsed;
+    gesture.remaining -= elapsed;
+    if (gesture.route.length || gesture.wait > 0) {
+      const travelTime = Math.max(0, elapsed - gesture.wait);
+      gesture.wait = Math.max(0, gesture.wait - elapsed);
+      const beat = gesture.route[0];
+      if (beat && travelTime > 0) {
+        const leg = [beat];
+        move(leg, gesture.speed * travelTime, elapsed, true, canLoseSight);
+        if (leg.length === 0) {
+          gesture.route.shift();
+          gesture.wait = beat.pause;
+        }
+        if (blocked) {
+          action = null;
+          retryIn = settings.social.cooldown;
+          reason = 'Social movement obstructed';
+          return;
+        }
+      }
+      if (!canLoseSight) heading();
+      gesture.remaining = gesture.wait + routeDistance(position, gesture.route) / gesture.speed +
+        gesture.route.reduce((sum, beat) => sum + beat.pause, 0);
+      if (!gesture.route.length && gesture.wait <= 0) action = null;
+      return;
+    }
+    const progress = Math.min(1, gesture.elapsed / gesture.duration);
+    const wave = Math.sin(progress * Math.PI * 2 * gesture.repetitions + Math.sin(progress * 6) * 0.18) *
+      Math.sin(Math.PI * progress) * gesture.amplitude;
+    if (name === 'spinning') {
+      gesture.baseYaw ??= yaw;
+      yaw = gesture.baseYaw + gesture.direction * progress * Math.PI * 2;
+    } else {
+      yaw -= gesture.yawOffset ?? 0;
+      heading();
+      if (name === 'nodding') pitch = wave;
+      if (name === 'head-shaking') {
+        gesture.yawOffset = wave;
+        yaw += wave;
+      }
+    }
+    if (gesture.remaining <= waypointTolerance) action = null;
+  }
+
+  function recoverAction(forcedAction, following) {
+    const failed = action;
+    if (forcedAction) {
+      action = null;
+      retryIn = settings.repathInterval;
+      return;
+    }
+    if (!failed.recoveryAttempted) {
+      if (following) {
+        routeDirty = true;
+        action.blocked = 0;
+      } else {
+        beginAction(failed.name, true, failed.destination);
+      }
+      if (action) {
+        const minimumTime = action.name === 'passing' ? action.remaining : settings.blockedTimeout;
+        action.remaining = Math.max(failed.remaining, minimumTime);
+        action.recoveryAttempted = true;
+        return;
+      }
+    }
+    beginAction('observing', false, null, 'Pausing after blocked movement');
+    action.recovering = true;
+  }
+
+  function mimic(elapsed, check) {
+    if (!target) return;
+    const forcedAction = override?.action;
+    if (!action && retryIn > 0) {
+      retryIn = Math.max(0, retryIn - elapsed);
+      if (retryIn > waypointTolerance) {
+        blocked = Boolean(forcedAction);
+        return;
+      }
+    }
+    if (check || !action) updateDistanceSource();
+    const socialDistance = distanceBetween(position, target);
+    if (socialDistance >= settings.social.personal + settings.social.personalHysteresis) closeReacted = false;
+    if (action && !forcedAction && settings.social.enabled && !closeReacted &&
+        socialDistance < settings.social.personal && maze.hasClearSegment(position, target)) {
+      closeReacted = true;
+      if (action.name !== 'backing-away') beginAction('backing-away', false, null, 'Player entered personal space');
+    }
+    if ((check || !action) && !action?.recovering && action?.name !== 'following' &&
+        forcedAction !== 'following' && forcedAction !== 'observing') {
+      const anchor = navigation.cellAt(position, settings.radius);
+      const beyondLeash = fromPlayer(anchor) > settings.mimicLeash;
+      const routeBeyondLeash = action?.route.some(({ cell, point }) =>
+        fromPlayer(cell ?? navigation.cellAt(point)) > settings.mimicLeash);
+      if (beyondLeash || routeBeyondLeash) {
+        if (forcedAction) {
+          action = null;
+          retryIn = settings.repathInterval;
+          blocked = true;
+          return;
+        }
+        beginAction('following', false, null, 'Returning inside the mimic leash');
+      }
+    }
+    if (!action) {
+      const social = !forcedAction && settings.social.enabled && socialDistance <= settings.social.range &&
+        maze.hasClearSegment(position, target) &&
+        chooseSocial(settings.social, socialDistance, motion.detect(position).patterns, lastSocial, random) || null;
+      if (social?.name === 'backing-away' && socialDistance < settings.social.personal) closeReacted = true;
+      beginAction(forcedAction ?? social?.name ?? selectAction(settings.actions, previousAction, random),
+        Boolean(forcedAction), null, forcedAction ? `Forced ${forcedAction}` : social?.reason);
+      if (!action) {
+        blocked = Boolean(forcedAction);
+        return;
+      }
+    }
+
+    if (action.social) {
+      runSocial(elapsed);
+      return;
+    }
+    const activeTime = Math.min(elapsed, Math.max(0, action.remaining));
+    action.remaining -= elapsed;
+    if (action.name === 'observing') {
+      face(target.x - position.x, target.z - position.z, activeTime);
+      if (action.remaining <= 0) action = null;
+      return;
+    }
+
+    const following = action.name === 'following';
+    const moveSpeed = action.name === 'sprinting' ? settings.sprintSpeed : settings.walkSpeed;
+    if (following) updateRoute(check);
+    const waypoints = following ? route : action.route;
+    const budget = following
+      ? Math.min(moveSpeed * activeTime, routeDistance(position, waypoints) - action.gap)
+      : moveSpeed * activeTime;
+    move(waypoints, budget, elapsed, true);
+    if (following && activeTime > 0 && waypoints.length === 0 &&
+        distanceBetween(position, target) > action.gap) blocked = true;
+
+    if (!following && waypoints.length === 0) {
+      if (action.name !== 'hesitating') {
+        action = null;
+        return;
+      }
+      if (!action.pausing) {
+        action.pausing = true;
+        action.remaining = sampleRange(settings.actions.hesitating.pause, random);
+      }
+    } else if (blocked) {
+      action.blocked += activeTime;
+      if (action.blocked >= settings.blockedTimeout) {
+        recoverAction(forcedAction, following);
+        return;
+      }
+    } else {
+      action.blocked = 0;
+    }
+    if (action.remaining <= 0) action = null;
+  }
+
+  function mazeDistanceTo(player) {
+    if (maze.hasClearSegment(position, player, settings.radius)) return distanceBetween(position, player);
+    const start = navigation.cellAt(position);
+    const end = navigation.cellAt(player);
+    if (!diagnosticPath || !sameCell(diagnosticPath.start, start) || !sameCell(diagnosticPath.end, end)) {
+      const distance = start && end ? navigation.search(start).distanceTo(end) : Infinity;
+      diagnosticPath = { start, end, distance };
+    }
+    if (!Number.isFinite(diagnosticPath.distance)) return Infinity;
+    return diagnosticPath.distance + distanceBetween(position, navigation.center(start)) +
+      distanceBetween(player, navigation.center(end));
+  }
+
+  function searchNearby(elapsed) {
+    if (!route.length && !searchExhausted) {
+      route = searchPlan.nextRoute();
+      searchExhausted = route.length === 0;
+    }
+    move(route, settings.walkSpeed * elapsed, elapsed, false);
+    searchBlocked = blocked ? searchBlocked + elapsed : 0;
+    if (searchBlocked >= settings.blockedTimeout) {
+      route = [];
+      searchBlocked = 0;
+      reason = 'Search route blocked; checking another corridor';
+    }
+  }
+
+  return {
+    position,
+    get state() { return state; },
+    get action() { return state === 'mimicking' ? (override?.action ?? action?.name ?? previousAction) : null; },
+    get yaw() { return yaw; },
+    get pitch() { return pitch; },
+    get frozen() { return frozen; },
+    forceState(next) {
+      if (!enemyStates.includes(next)) return;
+      changeState(next, `Forced ${next}`);
+      override = { state: next };
+    },
+    forceAction(name) {
+      if (!Object.hasOwn(settings.actions, name) && !Object.hasOwn(settings.social.actions, name)) return;
+      changeState('mimicking', `Forced ${name}`);
+      override = { state: 'mimicking', action: name };
+    },
+    automatic() {
+      override = null;
+      changeState(state, 'Returned to automatic behavior');
+    },
+    setFrozen(value) {
+      frozen = value;
+      speed = 0;
+    },
+    debugSnapshot(player, playing = true) {
+      const waypoints = state === 'mimicking' && action?.name !== 'following' ? action?.route ?? [] : route;
+      const lineOfSight = maze.hasClearSegment(position, player);
+      return {
+        path: waypoints.map(({ point }) => ({ ...point })),
+        speed: playing && !frozen ? speed : 0,
+        straightDistance: distanceBetween(position, player),
+        mazeDistance: mazeDistanceTo(player),
+        lineOfSight,
+        actionTime: action ? Math.max(0, action.remaining) : null,
+        disguiseTime: state === 'mimicking' ? Math.max(0, mimicDuration - mimicElapsed) : null,
+        searchTime: state === 'searching' ? searchTime : null,
+        lostSight: state === 'chasing' || state === 'searching' ? lostSight : null,
+        lastKnown: lastKnown && { ...lastKnown },
+        patterns: motion.detect(position).patterns,
+        reason,
+        blocked,
+        frozen,
+        override,
+      };
+    },
+    update(elapsed, players, playerYaw = 0) {
+      if (frozen) return;
+      speed = 0;
+      blocked = false;
+      pitch = 0;
+      const canSee = player => maze.hasClearSegment(position, player);
+      if (state === 'searching') {
+        target = players.find(canSee);
+      } else {
+        target = players.length <= 1 ? players[0] :
+          navigation.selectTarget(navigation.cellAt(position), players)?.player;
+      }
+      const visible = Boolean(target && (state === 'searching' || canSee(target)));
+      if (state !== 'searching' && players[0] && settings.social.enabled) motion.record(elapsed, players[0], playerYaw);
+      if (visible && state !== 'searching') lastKnown = { ...target };
+      untilRepath -= elapsed;
+      const check = untilRepath <= waypointTolerance;
+      if (check) untilRepath = settings.repathInterval;
+
+      const straightDistance = target ? distanceBetween(position, target) : Infinity;
+      if (state === 'searching') {
+        searchTime = Math.max(0, searchTime - elapsed);
+        if (!override && visible) {
+          lastKnown = { ...target };
+          changeState('chasing', 'Rediscovered the player');
+        } else if (!override && searchTime <= waypointTolerance) {
+          changeState('approaching', 'Search expired');
+          // Resume pursuit only after the search has ended.
+          target = players[0];
+        } else {
+          lostSight = visible ? 0 : lostSight + elapsed;
+          searchNearby(elapsed);
+          return;
+        }
+      } else if (!override && state === 'approaching' && straightDistance <= settings.mimicTriggerDistance && visible) {
+        changeState('mimicking', 'Player visible at close range');
+      } else if (state === 'mimicking') {
+        mimicElapsed += elapsed;
+        if (!override && mimicElapsed >= mimicDuration &&
+            (mimicElapsed >= mimicDuration + settings.attackWait ||
+             (straightDistance <= settings.attackDistance && visible))) {
+          changeState('chasing', visible && straightDistance <= settings.attackDistance ?
+            'Disguise ended with an opening' : 'Disguise wait expired');
+        }
+      } else if (state === 'chasing') {
+        const previousLost = lostSight;
+        lostSight = visible ? 0 : lostSight + elapsed;
+        const delay = settings.search.lostSightDelay;
+        if (!override && !visible && target && lostSight + waypointTolerance >= delay &&
+            (check || previousLost < delay)) {
+          const distance = mazeDistanceTo(target);
+          if (Number.isFinite(distance) && distance >= settings.search.escapeDistance) {
+            changeState('searching', 'Lost sight of the player at escape distance');
+            searchNearby(0);
+            return;
+          }
+        }
+      }
+
+      if (state === 'mimicking') {
+        mimic(elapsed, check);
+        return;
+      }
+      updateRoute(check);
+      const remaining = routeDistance(position, route);
+      let budget;
+      if (state === 'approaching') {
+        budget = approachSpeed(remaining, settings) * elapsed;
+      } else {
+        budget = settings.chaseSpeed * elapsed;
+        if (straightDistance <= settings.chaseStopDistance + budget && visible) {
+          budget = Math.min(budget, straightDistance - settings.chaseStopDistance);
+        }
+      }
+      move(route, budget, elapsed, false);
+      if (target && budget > waypointTolerance && route.length === 0 &&
+          straightDistance > settings.chaseStopDistance) blocked ||= speed === 0;
+      if (blocked && check && route.length > 0) routeDirty = true;
+    },
+  };
+}

@@ -57,6 +57,27 @@ function makeWallRuns(walls, columns) {
   });
 }
 
+function intersectsRectangle(from, to, minX, maxX, minZ, maxZ) {
+  let entry = 0;
+  let exit = 1;
+  for (const [start, end, min, max] of [
+    [from.x, to.x, minX, maxX],
+    [from.z, to.z, minZ, maxZ],
+  ]) {
+    const delta = end - start;
+    if (delta === 0) {
+      if (start < min || start > max) return false;
+      continue;
+    }
+    const a = (min - start) / delta;
+    const b = (max - start) / delta;
+    entry = Math.max(entry, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (entry > exit) return false;
+  }
+  return true;
+}
+
 export function createMaze(layout, config = dimensions) {
   const { corridorWidth, wallThickness } = config;
   if (!(corridorWidth > wallThickness && wallThickness > 0)) {
@@ -96,8 +117,30 @@ export function createMaze(layout, config = dimensions) {
     return true;
   }
 
+  function hasClearSegment(from, to, clearance = 0) {
+    const lowZ = Math.min(from.z, to.z);
+    const highZ = Math.max(from.z, to.z);
+    const lowX = Math.min(from.x, to.x);
+    const highX = Math.max(from.x, to.x);
+    if (lowX < bounds.minX + clearance || highX > bounds.maxX - clearance ||
+        lowZ < bounds.minZ + clearance || highZ > bounds.maxZ - clearance) return false;
+
+    for (let row = 0; row < rows.length; row++) {
+      const { min, max } = rows[row];
+      if (max + clearance < lowZ) continue;
+      if (min - clearance > highZ) break;
+      for (const run of wallRuns[row]) {
+        if (run.max + clearance < lowX) continue;
+        if (run.min - clearance > highX) break;
+        if (intersectsRectangle(from, to, run.min - clearance, run.max + clearance,
+          min - clearance, max + clearance)) return false;
+      }
+    }
+    return true;
+  }
+
   return {
-    columns, rows, walls, bounds, canOccupy,
+    columns, rows, walls, bounds, spacing, canOccupy, hasClearSegment,
     cellCenter: (row, column) => ({ x: column * spacing, z: row * spacing }),
   };
 }
