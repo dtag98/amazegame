@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createCeilingTexture, createFloorMaps, createWallTexture, wallTextureUV } from './materials.js';
 
 const flashlightSettings = Object.freeze({
   color: 0xfff4df,
@@ -27,43 +28,31 @@ export function createEnemyModel() {
   return model;
 }
 
-function tileTexture(background, grout, columns, rows, staggered = false) {
-  const tile = document.createElement('canvas');
-  tile.width = 128;
-  tile.height = 128;
-  const context = tile.getContext('2d');
-  const width = tile.width / columns;
-  const height = tile.height / rows;
-
-  context.fillStyle = grout;
-  context.fillRect(0, 0, tile.width, tile.height);
-  context.fillStyle = background;
-  for (let row = 0; row < rows; row++) {
-    const offset = staggered && row % 2 ? width / 2 : 0;
-    for (let column = -1; column < columns; column++) {
-      context.fillRect(column * width + offset + 1, row * height + 1, width - 2, height - 2);
-    }
-  }
-
-  const texture = new THREE.CanvasTexture(tile);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  return texture;
-}
-
-function wallGeometry({ columns, rows, walls }, height) {
+function wallGeometry({ bounds, columns, rows, walls }, height) {
   const positions = [];
   const uvs = [];
   const indices = [];
+  const cornerDistances = Array.from({ length: 4 }, () => new Set());
 
-  function quad(vertices, uAxis, vAxis) {
+  // Each straight wall face shares a strip so texture details cross quad edges.
+  const stripFor = (line, side) => Math.imul(line + side * 69, 2654435761) >>> 30;
+
+  function quad(vertices, uAxis, strip, topEdge) {
     const start = positions.length / 3;
+    const origin = uAxis === 0 ? bounds.minX : bounds.minZ;
     for (const vertex of vertices) {
       positions.push(...vertex);
-      uvs.push(vertex[uAxis], vertex[vAxis]);
+      const heightFraction = topEdge === undefined
+        ? vertex[1] / height
+        : 0.4 + (vertex[2] - topEdge) / height;
+      uvs.push(...wallTextureUV(vertex[uAxis] - origin, heightFraction, strip));
     }
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  }
+
+  function recordCorner(x, z, horizontalStrip, verticalStrip) {
+    cornerDistances[horizontalStrip].add(x - bounds.minX);
+    cornerDistances[verticalStrip].add(z - bounds.minZ);
   }
 
   for (let row = 0; row < rows.length; row++) {
@@ -80,11 +69,25 @@ function wallGeometry({ columns, rows, walls }, height) {
       const topSE = [east, height, south];
       const topSW = [west, height, south];
 
-      quad([topSW, topSE, topNE, topNW], 0, 2);
-      if (!walls[row - 1]?.[column]) quad([bottomNE, bottomNW, topNW, topNE], 0, 1);
-      if (!walls[row + 1]?.[column]) quad([bottomSW, bottomSE, topSE, topSW], 0, 1);
-      if (!walls[row][column - 1]) quad([bottomNW, bottomSW, topSW, topNW], 2, 1);
-      if (!walls[row][column + 1]) quad([bottomSE, bottomNE, topNE, topSE], 2, 1);
+      const northFace = !walls[row - 1]?.[column];
+      const southFace = !walls[row + 1]?.[column];
+      const westFace = !walls[row][column - 1];
+      const eastFace = !walls[row][column + 1];
+      const northStrip = stripFor(row, 1);
+      const southStrip = stripFor(row, 2);
+      const westStrip = stripFor(column, 3);
+      const eastStrip = stripFor(column, 4);
+
+      quad([topSW, topSE, topNE, topNW], 0, stripFor(row, 0), north);
+      if (northFace) quad([bottomNE, bottomNW, topNW, topNE], 0, northStrip);
+      if (southFace) quad([bottomSW, bottomSE, topSE, topSW], 0, southStrip);
+      if (westFace) quad([bottomNW, bottomSW, topSW, topNW], 2, westStrip);
+      if (eastFace) quad([bottomSE, bottomNE, topNE, topSE], 2, eastStrip);
+
+      if (northFace && westFace) recordCorner(west, north, northStrip, westStrip);
+      if (northFace && eastFace) recordCorner(east, north, northStrip, eastStrip);
+      if (southFace && westFace) recordCorner(west, south, southStrip, westStrip);
+      if (southFace && eastFace) recordCorner(east, south, southStrip, eastStrip);
     }
   }
 
@@ -93,7 +96,7 @@ function wallGeometry({ columns, rows, walls }, height) {
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return geometry;
+  return { geometry, cornerDistances: cornerDistances.map((distances) => [...distances]) };
 }
 
 export function createScene(maze, wallHeight, camera) {
@@ -114,13 +117,13 @@ export function createScene(maze, wallHeight, camera) {
   camera.add(flashlight, flashlight.target);
   scene.add(camera);
 
-  const wallTexture = tileTexture('#b4a089', '#796a5d', 2, 4, true);
+  const { geometry, cornerDistances } = wallGeometry(maze, wallHeight);
   const wallMaterial = new THREE.MeshStandardMaterial({
-    map: wallTexture,
+    map: createWallTexture(cornerDistances),
     roughness: 1,
     shadowSide: THREE.DoubleSide,
   });
-  const walls = new THREE.Mesh(wallGeometry(maze, wallHeight), wallMaterial);
+  const walls = new THREE.Mesh(geometry, wallMaterial);
   walls.castShadow = true;
   walls.receiveShadow = true;
   scene.add(walls);
@@ -128,16 +131,23 @@ export function createScene(maze, wallHeight, camera) {
   const { minX, maxX, minZ, maxZ } = maze.bounds;
   const width = maxX - minX;
   const length = maxZ - minZ;
-  const floorTexture = tileTexture('#5c7780', '#344d55', 2, 2);
-  floorTexture.repeat.set(width, length);
-  const floorMaterial = new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 1 });
+  const floorMaterial = new THREE.MeshPhysicalMaterial({
+    ...createFloorMaps(width, length),
+    roughness: 1,
+    clearcoat: 1,
+    clearcoatRoughness: 0.86,
+    bumpScale: 0.06,
+  });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, length), floorMaterial);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
   floor.receiveShadow = true;
   scene.add(floor);
 
-  const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 1 });
+  const ceilingMaterial = new THREE.MeshStandardMaterial({
+    map: createCeilingTexture(maze),
+    roughness: 1,
+  });
   const ceiling = new THREE.Mesh(floor.geometry, ceilingMaterial);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.copy(floor.position);
