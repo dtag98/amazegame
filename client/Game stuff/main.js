@@ -1,4 +1,4 @@
-import { PerspectiveCamera, WebGLRenderer } from 'three';
+import { PCFSoftShadowMap, PerspectiveCamera, WebGLRenderer } from 'three';
 import { layout, spawn } from './layout.js';
 import { createMaze, dimensions, movePlayer } from './maze.js';
 import { createScene } from './scene.js';
@@ -21,9 +21,11 @@ function startPlaytest() {
   const position = maze.cellCenter(spawn.row, spawn.column);
   const sprint = createSprint();
   const renderer = new WebGLRenderer({ antialias: true });
-  const scene = createScene(maze, dimensions.wallHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = PCFSoftShadowMap;
   const camera = new PerspectiveCamera(75, 1, 0.05, 120);
   camera.rotation.order = 'YXZ';
+  const scene = createScene(maze, dimensions.wallHeight, camera);
   const canvas = renderer.domElement;
   view.append(canvas);
 
