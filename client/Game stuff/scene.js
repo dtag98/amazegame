@@ -10,24 +10,6 @@ const flashlightSettings = Object.freeze({
   decay: 2,
 });
 
-export function createEnemyModel() {
-  const height = 1.7;
-  const geometry = new THREE.CylinderGeometry(0.08, 0.08, height, 8);
-  const vertices = geometry.getAttribute('position');
-  const colors = [];
-  for (let i = 0; i < vertices.count; i++) {
-    const shade = vertices.getZ(i) >= 0.05 ? 1 : 0.55;
-    colors.push(shade, shade, shade);
-  }
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  const model = new THREE.Mesh(
-    geometry,
-    new THREE.MeshBasicMaterial({ color: 0xec303e, vertexColors: true }),
-  );
-  model.position.y = height / 2;
-  return model;
-}
-
 function wallGeometry({ bounds, columns, rows, walls }, height) {
   const positions = [];
   const uvs = [];

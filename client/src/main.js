@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Client } from 'colyseus.js';
+import { createExplorationSuit } from './exploration-suit.js';
 import { createGameSession } from './game-session.js';
 import './style.css';
 
@@ -12,6 +13,9 @@ const logoutButton = document.querySelector('#logout');
 const playArea = document.querySelector('#play');
 let csrf = '';
 let scene, camera, renderer, avatar;
+let stopPlayerSync;
+const playerHeight = 1.8;
+const remoteAvatars = new Map();
 const gameSession = createGameSession({
   joinRoom: () => {
     const client = new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`);
@@ -22,12 +26,36 @@ const gameSession = createGameSession({
     accountArea.hidden = true;
     playArea.hidden = false;
     setupScene();
-    const syncPlayer = state => {
-      const player = state?.players?.get?.(joinedRoom.sessionId);
-      if (player && avatar) avatar.position.set(player.x, player.y + 0.9, player.z);
+    const syncPlayers = state => {
+      const players = state?.players;
+      if (!players || !avatar) return;
+      const localPlayer = players.get(joinedRoom.sessionId);
+      if (localPlayer) avatar.root.position.set(localPlayer.x, localPlayer.y, localPlayer.z);
+
+      for (const [sessionId, player] of players) {
+        if (sessionId === joinedRoom.sessionId) continue;
+        let suit = remoteAvatars.get(sessionId);
+        if (suit) {
+          const dx = player.x - suit.root.position.x;
+          const dz = player.z - suit.root.position.z;
+          if (dx !== 0 || dz !== 0) suit.root.rotation.y = Math.atan2(dx, dz);
+        } else {
+          suit = createExplorationSuit({ height: playerHeight });
+          remoteAvatars.set(sessionId, suit);
+          scene.add(suit.root);
+        }
+        suit.root.position.set(player.x, player.y, player.z);
+      }
+
+      for (const [sessionId, suit] of remoteAvatars) {
+        if (players.has(sessionId)) continue;
+        suit.dispose();
+        remoteAvatars.delete(sessionId);
+      }
     };
-    joinedRoom.onStateChange(syncPlayer);
-    syncPlayer(joinedRoom.state);
+    joinedRoom.onStateChange(syncPlayers);
+    stopPlayerSync = () => joinedRoom.onStateChange.remove(syncPlayers);
+    syncPlayers(joinedRoom.state);
   },
 });
 const keys = new Set();
@@ -132,9 +160,8 @@ function setupScene() {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x34543d }));
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
-  avatar = new THREE.Mesh(new THREE.BoxGeometry(1, 1.8, 1), new THREE.MeshStandardMaterial({ color: 0xffbd4a }));
-  avatar.position.y = 0.9;
-  scene.add(avatar);
+  avatar = createExplorationSuit({ height: playerHeight });
+  scene.add(avatar.root);
 
   keys.clear();
   lastMoveSent = 0;
@@ -153,8 +180,10 @@ function setupScene() {
     if (length > 0) {
       dx /= length;
       dz /= length;
-      avatar.position.x += dx * 5 * delta;
-      avatar.position.z += dz * 5 * delta;
+      const { root } = avatar;
+      root.position.x += dx * 5 * delta;
+      root.position.z += dz * 5 * delta;
+      root.rotation.y = Math.atan2(dx, dz);
       const now = performance.now();
       if (gameSession.connected && now - lastMoveSent >= 50) {
         gameSession.sendMove(dx, dz);
@@ -168,12 +197,17 @@ function setupScene() {
 document.querySelector('#chat').addEventListener('submit', event => { event.preventDefault(); const input = event.currentTarget.elements.message; gameSession.sendChat(input.value); input.value = ''; });
 function clearGameView() {
   animationActive = false;
+  stopPlayerSync?.();
+  stopPlayerSync = undefined;
   keys.clear();
   window.removeEventListener('keydown', handleKeyDown);
   window.removeEventListener('keyup', handleKeyUp);
   window.removeEventListener('blur', clearKeys);
   document.querySelector('#messages').replaceChildren();
   document.querySelector('#scene').replaceChildren();
+  for (const suit of remoteAvatars.values()) suit.dispose();
+  remoteAvatars.clear();
+  avatar?.dispose();
   renderer?.dispose();
   renderer = undefined;
   avatar = undefined;
