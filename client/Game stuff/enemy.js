@@ -2,7 +2,9 @@ import { movePlayer } from './maze.js';
 import { createMimicAction, keepsSeparation, playerDistances, sampleRange, selectAction } from './mimic-actions.js';
 import { createNavigation, distanceBetween, routeDistance, sameCell } from './navigation.js';
 import { createSearch, searchSettings } from './search.js';
-import { chooseSocial, createMotionHistory, createSocialAction, socialSettings } from './social.js';
+import { chooseSocial, createEncounterGestures, createMotionHistory, createSocialAction, socialSettings, socialTravelTime } from './social.js';
+import { createInputHistory } from './keyboard-motion.js';
+import { createGaze, createTrackingAim, gazeSettings, trackingSettings } from './gaze.js';
 import { sprintSettings } from './sprint.js';
 
 export const enemySettings = Object.freeze({
@@ -20,6 +22,7 @@ export const enemySettings = Object.freeze({
   mimicDurationMax: 15,
   attackDistance: 5,
   attackWait: 5,
+  ambush: { distance: 1.5, chance: 0.25, wait: 2 },
   mimicLeash: 12,
   separation: 0.65,
   blockedTimeout: 0.75,
@@ -38,8 +41,14 @@ export const enemySettings = Object.freeze({
   },
   chaseSpeed: 6,
   chaseStopDistance: 0.65,
+  captureDistance: 0.9,
   social: socialSettings,
   search: searchSettings,
+  gaze: gazeSettings,
+  tracking: trackingSettings,
+  following: { stopInside: 0.25, resumeOutside: 0.45, slowDistance: 0.9, minimumSpeedScale: 0.35 },
+  drift: { distance: [0.25, 0.55], pause: [0.6, 1.2], speedScale: 0.4 },
+  freeMovement: { enabled: true, lateralOffset: [0.35, 0.72], fallbackOffset: 0.25 },
 });
 
 const waypointTolerance = 1e-7;
@@ -117,7 +126,9 @@ function followRoute(maze, position, route, budget, radius, canStep) {
 
 export const enemyStates = Object.freeze(['approaching', 'mimicking', 'chasing', 'searching']);
 
-export function createEnemy({ layout, maze, player, settings = enemySettings, random = Math.random }) {
+export function createEnemy({
+  layout, maze, player, settings = enemySettings, random = Math.random, gazeRandom = Math.random, trackingRandom = Math.random,
+}) {
   const navigation = createNavigation(layout, maze);
   const position = chooseSpawn(navigation, player, settings, random);
   if (!position) return null;
@@ -125,6 +136,9 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
   let state = 'approaching';
   let mimicDuration = 0;
   let mimicElapsed = 0;
+  let ambush = null;
+  let ambushTime = 0;
+  let caught = false;
   let untilRepath = 0;
   let target = null;
   let route = [];
@@ -132,6 +146,8 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
   let routeDirty = true;
   let directRoute = false;
   let action = null;
+  let driftRoute = [];
+  let driftPause = null;
   let previousAction = null;
   let fromPlayer = null;
   let distanceSource = null;
@@ -145,8 +161,14 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
   let diagnosticPath = null;
   const leashField = {};
   let motion = createMotionHistory(settings.social);
+  let inputs = createInputHistory(settings.social.history);
+  let observingInput = false;
+  let gaze = createGaze(settings.gaze, gazeRandom);
+  let trackingAim = null;
+  let trackingBearing = null;
+  let moveHeading = null;
   let lastSocial = null;
-  let closeReacted = false;
+  let gestures = null;
   let lastKnown = null;
   let lostSight = 0;
   let searchTime = 0;
@@ -201,10 +223,19 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
   }
 
+  function trackPlayer(elapsed) {
+    trackingAim ??= createTrackingAim(settings.tracking, trackingRandom);
+    trackingBearing = trackingAim(elapsed, position, target, yaw);
+    face(Math.sin(trackingBearing), Math.cos(trackingBearing), elapsed);
+  }
+
   function changeState(next, why) {
     state = next;
     reason = why;
     action = null;
+    driftRoute = [];
+    driftPause = null;
+    trackingAim = null;
     previousAction = null;
     fromPlayer = null;
     route = [];
@@ -213,6 +244,7 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     retryIn = 0;
     blocked = false;
     pitch = 0;
+    gaze = createGaze(settings.gaze, gazeRandom);
     searchBlocked = 0;
     searchPlan = null;
     searchTime = 0;
@@ -223,29 +255,35 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       mimicDuration = sampleRange([settings.mimicDurationMin, settings.mimicDurationMax], random);
       mimicElapsed = 0;
       lastSocial = null;
-      closeReacted = false;
+      gestures = createEncounterGestures(settings.social, random);
+      ambush = null;
+      ambushTime = 0;
     } else if (next === 'searching') {
       motion = createMotionHistory(settings.social);
+      inputs = createInputHistory(settings.social.history);
+      observingInput = false;
       searchTime = sampleRange(settings.search.duration, random);
       searchPlan = createSearch({ navigation, maze, position, lastKnown, settings, random });
     }
   }
 
-  function beginAction(name, strict = false, destination, why = null) {
+  function beginAction(name, strict = false, destination, why = null, { probe, copy } = {}) {
+    if (name !== 'following') {
+      driftRoute = [];
+      driftPause = null;
+    }
     if (Object.hasOwn(settings.social.actions, name)) {
       const visible = distanceBetween(position, target) <= settings.social.range &&
         maze.hasClearSegment(position, target);
       action = visible ? createSocialAction({
-        name, maze, navigation, position, player: target, copy: motion.detect(position).copy, settings, random,
+        name, maze, navigation, position, player: target, copy: copy ?? inputs.recent(settings.social.copyTime), settings, random, probe,
       }) : null;
       lastSocial = name;
-      if (!action && !strict && visible) {
-        action = createSocialAction({ name: 'staring', maze, navigation, position, player: target,
-          copy: [], settings, random });
-        action.remaining = Math.max(action.remaining, settings.social.cooldown);
-      }
       if (action) previousAction = action.name;
-      else retryIn = settings.social.cooldown;
+      else if (!strict) {
+        beginAction('following', false, null, `No safe ${name} interaction; resumed following`);
+        return;
+      } else retryIn = settings.social.cooldown;
       reason = !action || action.name !== name ? `No safe ${name} interaction` : (why ?? `Selected ${name}`);
       return;
     }
@@ -271,7 +309,35 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     const result = followRoute(maze, position, routeToFollow, budget, settings.radius, canStep);
     speed = elapsed > 0 ? result.moved / elapsed : 0;
     blocked = result.blocked && result.moved <= waypointTolerance;
+    if (result.moved > waypointTolerance) moveHeading = Math.atan2(position.x - before.x, position.z - before.z);
     if (faceMovement) face(position.x - before.x, position.z - before.z, elapsed);
+  }
+
+  function runKeyboard(elapsed) {
+    const gesture = action;
+    let time = elapsed;
+    let traveled = 0;
+    while (time > waypointTolerance && gesture.route.length) {
+      const beat = gesture.route[0];
+      const step = Math.min(time, beat.duration);
+      if (distanceBetween(position, beat.point) > waypointTolerance) {
+        move([beat], gesture.speed * step, step, true, false);
+        traveled += speed * step;
+        if (blocked) {
+          action = null;
+          retryIn = settings.social.cooldown;
+          reason = 'Keyboard movement obstructed';
+          break;
+        }
+      }
+      time -= step;
+      beat.duration -= step;
+      gesture.remaining -= step;
+      if (beat.duration <= waypointTolerance) gesture.route.shift();
+    }
+    speed = elapsed > 0 ? traveled / elapsed : 0;
+    face(Math.sin(gesture.bodyYaw), Math.cos(gesture.bodyYaw), elapsed);
+    if (!gesture.route.length) action = null;
   }
 
   function runSocial(elapsed) {
@@ -285,6 +351,10 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       reason = 'Lost sight during a social interaction';
       return;
     }
+    if (gesture.keyboard) {
+      runKeyboard(elapsed);
+      return;
+    }
     gesture.elapsed += elapsed;
     gesture.remaining -= elapsed;
     if (gesture.route.length || gesture.wait > 0) {
@@ -293,7 +363,7 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       const beat = gesture.route[0];
       if (beat && travelTime > 0) {
         const leg = [beat];
-        move(leg, gesture.speed * travelTime, elapsed, true, canLoseSight);
+        move(leg, (beat.speed ?? gesture.speed) * travelTime, elapsed, true, canLoseSight);
         if (leg.length === 0) {
           gesture.route.shift();
           gesture.wait = beat.pause;
@@ -305,9 +375,9 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
           return;
         }
       }
-      if (!canLoseSight) heading();
-      gesture.remaining = gesture.wait + routeDistance(position, gesture.route) / gesture.speed +
-        gesture.route.reduce((sum, beat) => sum + beat.pause, 0);
+      if (name === 'circling') trackPlayer(elapsed);
+      else if (!canLoseSight) heading();
+      gesture.remaining = gesture.wait + socialTravelTime(position, gesture.route, gesture.speed);
       if (!gesture.route.length && gesture.wait <= 0) action = null;
       return;
     }
@@ -354,7 +424,35 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     action.recovering = true;
   }
 
-  function mimic(elapsed, check) {
+  function driftWhileHolding(elapsed, resumeGap) {
+    const config = settings.drift;
+    const clear = point => distanceBetween(point, target) <= resumeGap &&
+      maze.hasClearSegment(position, point, settings.radius) &&
+      keepsSeparation(position, point, target, settings.separation) &&
+      maze.hasClearSegment(point, target);
+    if (!driftRoute.length) {
+      driftPause ??= sampleRange(config.pause, random);
+      driftPause -= elapsed;
+      if (driftPause > 0) return;
+      const distance = distanceBetween(position, target);
+      if (distance <= waypointTolerance) return;
+      const step = sampleRange(config.distance, random) * (random() < 0.5 ? -1 : 1);
+      const dx = (target.z - position.z) * step / distance;
+      const dz = (position.x - target.x) * step / distance;
+      const point = [1, -1].map(side => ({ x: position.x + dx * side, z: position.z + dz * side })).find(clear);
+      driftPause = null;
+      if (!point) return;
+      driftRoute = [{ point }];
+    }
+    if (clear(driftRoute[0].point)) move(driftRoute, settings.walkSpeed * config.speedScale * elapsed, elapsed, true, false);
+    else driftRoute = [];
+    if (blocked) {
+      driftRoute = [];
+      blocked = false;
+    }
+  }
+
+  function mimic(elapsed, check, visible) {
     if (!target) return;
     const forcedAction = override?.action;
     if (!action && retryIn > 0) {
@@ -366,12 +464,16 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     }
     if (check || !action) updateDistanceSource();
     const socialDistance = distanceBetween(position, target);
-    if (socialDistance >= settings.social.personal + settings.social.personalHysteresis) closeReacted = false;
-    if (action && !forcedAction && settings.social.enabled && !closeReacted &&
-        socialDistance < settings.social.personal && maze.hasClearSegment(position, target)) {
-      closeReacted = true;
-      if (action.name !== 'backing-away') beginAction('backing-away', false, null, 'Player entered personal space');
+    const closing = !override && mimicElapsed >= mimicDuration;
+    if (closing && action?.name !== 'following' && !action?.recovering) {
+      beginAction('following', false, null, 'Closed the gap before revealing');
     }
+    const socialAvailable = !override && !closing && settings.social.enabled && visible &&
+      socialDistance <= settings.social.range;
+    const patterns = socialAvailable ? motion.detect(position).patterns : [];
+    const echo = gestures.echo(elapsed, patterns, patterns.length ? inputs.recent(settings.social.copyTime) : [],
+      socialAvailable && (!action || action.name === 'following'));
+    if (echo && action?.name === 'following') beginAction(echo.name, false, null, echo.reason, echo);
     if ((check || !action) && !action?.recovering && action?.name !== 'following' &&
         forcedAction !== 'following' && forcedAction !== 'observing') {
       const anchor = navigation.cellAt(position, settings.radius);
@@ -389,12 +491,11 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       }
     }
     if (!action) {
-      const social = !forcedAction && settings.social.enabled && socialDistance <= settings.social.range &&
-        maze.hasClearSegment(position, target) &&
-        chooseSocial(settings.social, socialDistance, motion.detect(position).patterns, lastSocial, random) || null;
-      if (social?.name === 'backing-away' && socialDistance < settings.social.personal) closeReacted = true;
-      beginAction(forcedAction ?? social?.name ?? selectAction(settings.actions, previousAction, random),
-        Boolean(forcedAction), null, forcedAction ? `Forced ${forcedAction}` : social?.reason);
+      const social = socialAvailable &&
+        (gestures.opening() ?? echo ?? chooseSocial(settings.social, socialDistance, patterns, lastSocial, random));
+      beginAction(forcedAction ?? social?.name ?? (settings.actions.following.weight > 0 ? 'following' :
+        selectAction(settings.actions, previousAction, random)),
+        Boolean(forcedAction), null, forcedAction ? `Forced ${forcedAction}` : social?.reason, social || undefined);
       if (!action) {
         blocked = Boolean(forcedAction);
         return;
@@ -408,7 +509,11 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     const activeTime = Math.min(elapsed, Math.max(0, action.remaining));
     action.remaining -= elapsed;
     if (action.name === 'observing') {
-      face(target.x - position.x, target.z - position.z, activeTime);
+      if (maze.hasClearSegment(position, target)) trackPlayer(activeTime);
+      else {
+        trackingAim = null;
+        face(target.x - position.x, target.z - position.z, activeTime);
+      }
       if (action.remaining <= 0) action = null;
       return;
     }
@@ -417,12 +522,33 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     const moveSpeed = action.name === 'sprinting' ? settings.sprintSpeed : settings.walkSpeed;
     if (following) updateRoute(check);
     const waypoints = following ? route : action.route;
-    const budget = following
-      ? Math.min(moveSpeed * activeTime, routeDistance(position, waypoints) - action.gap)
-      : moveSpeed * activeTime;
-    move(waypoints, budget, elapsed, true);
-    if (following && activeTime > 0 && waypoints.length === 0 &&
-        distanceBetween(position, target) > action.gap) blocked = true;
+    let budget = moveSpeed * activeTime;
+    let tracking = false;
+    let driftGap = null;
+    if (following) {
+      const { stopInside, resumeOutside, slowDistance, minimumSpeedScale } = settings.following;
+      const distance = waypoints.length ? routeDistance(position, waypoints) : distanceBetween(position, target);
+      const gap = closing ? settings.ambush.distance : action.gap;
+      const stopGap = Math.max(settings.separation, gap - stopInside);
+      const resumeGap = closing ? gap : gap + resumeOutside;
+      action.holdingGap = distance <= (action.holdingGap ? resumeGap : stopGap + waypointTolerance);
+      const excess = Math.max(0, distance - stopGap);
+      const scale = Math.min(1, minimumSpeedScale + (1 - minimumSpeedScale) * excess / slowDistance);
+      budget = action.holdingGap ? 0 : Math.min(budget * scale, excess);
+      tracking = maze.hasClearSegment(position, target);
+      if (!tracking) trackingAim = null;
+      if (!closing && tracking && action.holdingGap) driftGap = resumeGap;
+    }
+    if (driftGap !== null) {
+      driftWhileHolding(activeTime, driftGap);
+    } else {
+      driftRoute = [];
+      driftPause = null;
+      move(waypoints, budget, elapsed, true, !tracking);
+    }
+    if (tracking) trackPlayer(activeTime);
+    if (following && budget > waypointTolerance && waypoints.length === 0 &&
+        distanceBetween(position, target) > settings.separation) blocked = true;
 
     if (!following && waypoints.length === 0) {
       if (action.name !== 'hesitating') {
@@ -472,13 +598,52 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
     }
   }
 
+  function updateGaze(elapsed, visible, sprinted, deliberate, tracking) {
+    gaze.update(elapsed, {
+      position, player: target, bodyYaw: yaw, visible, sprinted, deliberate, tracking, trackingBearing,
+      candidates() {
+        const anchor = navigation.cellAt(position, settings.radius);
+        if (!anchor) return [];
+        const { row, column } = anchor;
+        return [[0, 2], [0, -2], [2, 0], [-2, 0], [1, 1], [-1, -1], [1, -1], [-1, 1]]
+          .map(([dr, dc]) => ({ row: row + dr, column: column + dc }))
+          .filter(cell => layout[cell.row]?.[cell.column] === '.')
+          .flatMap(cell => navigation.isIntersection(cell) ? [navigation.center(cell), navigation.center(cell)] : [navigation.center(cell)])
+          .filter(point => maze.hasClearSegment(position, point));
+      },
+    });
+  }
+
+  function revealIfReady(elapsed, distance, visible, playerYaw) {
+    if (!visible || distance > settings.ambush.distance) {
+      ambushTime = 0;
+      if (visible && distance <= settings.attackDistance && mimicElapsed >= mimicDuration + settings.attackWait) {
+        changeState('chasing', 'Revealed after waiting for a close opening');
+      }
+      return;
+    }
+    ambush ??= random() < settings.ambush.chance;
+    const facing = (position.x - target.x) * -Math.sin(playerYaw) + (position.z - target.z) * -Math.cos(playerYaw);
+    if (ambush && facing < -waypointTolerance) {
+      changeState('chasing', 'Ambushed the player from outside their view');
+      return;
+    }
+    ambushTime += Math.min(elapsed, mimicElapsed - mimicDuration);
+    if (!ambush || ambushTime >= settings.ambush.wait) {
+      changeState('chasing', 'Revealed at close range');
+    }
+  }
+
   return {
     position,
     get state() { return state; },
     get action() { return state === 'mimicking' ? (override?.action ?? action?.name ?? previousAction) : null; },
     get yaw() { return yaw; },
     get pitch() { return pitch; },
+    get lookPitch() { return pitch + gaze.pitch; },
+    get headYaw() { return gaze.yaw; },
     get frozen() { return frozen; },
+    get caught() { return caught; },
     forceState(next) {
       if (!enemyStates.includes(next)) return;
       changeState(next, `Forced ${next}`);
@@ -498,7 +663,8 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       speed = 0;
     },
     debugSnapshot(player, playing = true) {
-      const waypoints = state === 'mimicking' && action?.name !== 'following' ? action?.route ?? [] : route;
+      const waypoints = state === 'mimicking' && action?.name !== 'following' ? action?.route ?? [] :
+        driftRoute.length ? driftRoute : route;
       const lineOfSight = maze.hasClearSegment(position, player);
       return {
         path: waypoints.map(({ point }) => ({ ...point })),
@@ -513,15 +679,20 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
         lastKnown: lastKnown && { ...lastKnown },
         patterns: motion.detect(position).patterns,
         reason,
+        moveHeading,
+        lookHeading: yaw + gaze.yaw,
+        glanceReason: gaze.reason,
         blocked,
         frozen,
         override,
       };
     },
-    update(elapsed, players, playerYaw = 0) {
-      if (frozen) return;
+    update(elapsed, players, playerYaw = 0, input = null) {
+      if (frozen || caught) return;
       speed = 0;
       blocked = false;
+      moveHeading = null;
+      trackingBearing = null;
       pitch = 0;
       const canSee = player => maze.hasClearSegment(position, player);
       if (state === 'searching') {
@@ -531,7 +702,17 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
           navigation.selectTarget(navigation.cellAt(position), players)?.player;
       }
       const visible = Boolean(target && (state === 'searching' || canSee(target)));
-      if (state !== 'searching' && players[0] && settings.social.enabled) motion.record(elapsed, players[0], playerYaw);
+      if (state !== 'searching' && target && settings.social.enabled) {
+        if (visible && distanceBetween(position, target) <= settings.social.range) {
+          observingInput = true;
+          motion.record(elapsed, target, playerYaw);
+          inputs.record(elapsed, input ?? { forward: 0, strafe: 0 });
+        } else if (observingInput) {
+          observingInput = false;
+          motion = createMotionHistory(settings.social);
+          inputs = createInputHistory(settings.social.history);
+        }
+      }
       if (visible && state !== 'searching') lastKnown = { ...target };
       untilRepath -= elapsed;
       const check = untilRepath <= waypointTolerance;
@@ -556,12 +737,7 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
         changeState('mimicking', 'Player visible at close range');
       } else if (state === 'mimicking') {
         mimicElapsed += elapsed;
-        if (!override && mimicElapsed >= mimicDuration &&
-            (mimicElapsed >= mimicDuration + settings.attackWait ||
-             (straightDistance <= settings.attackDistance && visible))) {
-          changeState('chasing', visible && straightDistance <= settings.attackDistance ?
-            'Disguise ended with an opening' : 'Disguise wait expired');
-        }
+        if (!override && mimicElapsed >= mimicDuration) revealIfReady(elapsed, straightDistance, visible, playerYaw);
       } else if (state === 'chasing') {
         const previousLost = lostSight;
         lostSight = visible ? 0 : lostSight + elapsed;
@@ -578,7 +754,11 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
       }
 
       if (state === 'mimicking') {
-        mimic(elapsed, check);
+        const previous = action?.name;
+        mimic(elapsed, check, visible);
+        const name = action?.name ?? previous;
+        const deliberate = ['spinning', 'nodding', 'head-shaking', 'staring'].includes(name);
+        updateGaze(elapsed, visible, Boolean(input?.sprinted), deliberate, name === 'following' || name === 'observing');
         return;
       }
       updateRoute(check);
@@ -593,6 +773,11 @@ export function createEnemy({ layout, maze, player, settings = enemySettings, ra
         }
       }
       move(route, budget, elapsed, false);
+      if (state === 'chasing' && !override && target &&
+          distanceBetween(position, target) <= settings.captureDistance && canSee(target)) {
+        caught = true;
+        reason = 'Caught the player';
+      }
       if (target && budget > waypointTolerance && route.length === 0 &&
           straightDistance > settings.chaseStopDistance) blocked ||= speed === 0;
       if (blocked && check && route.length > 0) routeDirty = true;

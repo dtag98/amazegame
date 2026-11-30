@@ -144,6 +144,7 @@ export function createMinimap(maze, settings = debugSettings, commands) {
   }
 
   const measure = (value, unit) => Number.isFinite(value) ? `${value.toFixed(1)} ${unit}` : '—';
+  const heading = angle => Number.isFinite(angle) ? `${Math.round((angle * 180 / Math.PI % 360 + 360) % 360) % 360}°` : '—';
 
   return {
     setPlaying(playing) {
@@ -165,16 +166,18 @@ export function createMinimap(maze, settings = debugSettings, commands) {
       const destination = snapshot.path.at(-1);
       stats.textContent = [
         `Speed ${measure(snapshot.speed, 'm/s')}`,
+        `Move ${heading(snapshot.moveHeading)} / look ${heading(snapshot.lookHeading)}`,
         `Distance ${measure(snapshot.straightDistance, 'm')} direct / ${measure(snapshot.mazeDistance, 'm')} maze`,
         `Line of sight ${snapshot.lineOfSight ? 'yes' : 'no'}`,
         `Action ${measure(snapshot.actionTime, 's')} / disguise ${measure(snapshot.disguiseTime, 's')}`,
         `Search ${measure(snapshot.searchTime, 's')} / unseen ${measure(snapshot.lostSight, 's')}`,
         `Motion ${snapshot.patterns.join(', ') || '—'}`,
         `Reason ${snapshot.reason}`,
+        snapshot.glanceReason ? `Look back ${snapshot.glanceReason}` : '',
         `Blocked ${snapshot.blocked ? 'yes' : 'no'}${snapshot.frozen ? ' · frozen' : ''}`,
         `Destination ${destination ? `${destination.x.toFixed(1)}, ${destination.z.toFixed(1)}` : '—'}`,
         snapshot.override ? 'Manual override' : 'Automatic',
-      ].join('\n');
+      ].filter(Boolean).join('\n');
       controls?.update(snapshot);
     },
   };

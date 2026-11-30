@@ -17,11 +17,12 @@ export function createSprint(settings = sprintSettings) {
       return remaining / sprintDuration;
     },
 
-    // move(distance) reports whether collision allowed any movement.
+    // Return whether sprint movement actually occurred.
     update(elapsed, sprintHeld, move) {
       const sprintTime = move && sprintHeld && !exhausted ? Math.min(elapsed, remaining) : 0;
       let recoveryTime = elapsed;
-      if (sprintTime > 0 && move(sprintSpeed * sprintTime)) {
+      const sprinted = sprintTime > 0 && move(sprintSpeed * sprintTime);
+      if (sprinted) {
         remaining -= sprintTime;
         recoveryWait = recoveryDelay;
         recoveryTime -= sprintTime;
@@ -38,6 +39,7 @@ export function createSprint(settings = sprintSettings) {
       recoveryWait = Math.max(0, recoveryWait - recoveryTime);
       remaining = Math.min(sprintDuration, remaining + regenerationTime * sprintDuration / recoveryDuration);
       if (!sprintHeld && remaining > 0) exhausted = false;
+      return Boolean(sprinted);
     },
   };
 }
