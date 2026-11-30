@@ -1,5 +1,14 @@
 import * as THREE from 'three';
 
+const flashlightSettings = Object.freeze({
+  color: 0xfff4df,
+  intensity: 90,
+  distance: 12,
+  angle: Math.PI / 8,
+  penumbra: 0.35,
+  decay: 2,
+});
+
 export function createEnemyModel() {
   const height = 1.7;
   const geometry = new THREE.CylinderGeometry(0.08, 0.08, height, 8);
@@ -87,15 +96,34 @@ function wallGeometry({ columns, rows, walls }, height) {
   return geometry;
 }
 
-export function createScene(maze, wallHeight) {
+export function createScene(maze, wallHeight, camera) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xc3d8e7);
-  scene.add(new THREE.AmbientLight(0xffffff, 1.5));
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xdce1e8, 0.75));
+  scene.background = new THREE.Color(0x07090c);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.015));
+
+  const { color, intensity, distance, angle, penumbra, decay } = flashlightSettings;
+  const flashlight = new THREE.SpotLight(color, intensity, distance, angle, penumbra, decay);
+  const eyeOffset = -0.12;
+  flashlight.position.set(0, eyeOffset, 0);
+  flashlight.target.position.set(0, eyeOffset, -1);
+  flashlight.castShadow = true;
+  flashlight.shadow.mapSize.set(1024, 1024);
+  flashlight.shadow.camera.near = 0.1;
+  flashlight.shadow.bias = -0.0001;
+  flashlight.shadow.normalBias = 0.01;
+  camera.add(flashlight, flashlight.target);
+  scene.add(camera);
 
   const wallTexture = tileTexture('#b4a089', '#796a5d', 2, 4, true);
-  const wallMaterial = new THREE.MeshStandardMaterial({ map: wallTexture, roughness: 1 });
-  scene.add(new THREE.Mesh(wallGeometry(maze, wallHeight), wallMaterial));
+  const wallMaterial = new THREE.MeshStandardMaterial({
+    map: wallTexture,
+    roughness: 1,
+    shadowSide: THREE.DoubleSide,
+  });
+  const walls = new THREE.Mesh(wallGeometry(maze, wallHeight), wallMaterial);
+  walls.castShadow = true;
+  walls.receiveShadow = true;
+  scene.add(walls);
 
   const { minX, maxX, minZ, maxZ } = maze.bounds;
   const width = maxX - minX;
@@ -106,6 +134,7 @@ export function createScene(maze, wallHeight) {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, length), floorMaterial);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
+  floor.receiveShadow = true;
   scene.add(floor);
 
   const ceilingMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 1 });
@@ -113,6 +142,7 @@ export function createScene(maze, wallHeight) {
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.copy(floor.position);
   ceiling.position.y = wallHeight;
+  ceiling.receiveShadow = true;
   scene.add(ceiling);
 
   return scene;
