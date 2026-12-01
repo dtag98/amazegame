@@ -60,6 +60,7 @@ test('following slows to its inside gap and waits for the outside gap before res
   const player = hallMaze.cellCenter(4, 7);
   const settings = {
     ...enemySettings,
+    followOffset: { ...enemySettings.followOffset, lateral: [0, 0] },
     drift: { ...enemySettings.drift, pause: [30, 30] },
     actions: { ...enemySettings.actions, following: { ...enemySettings.actions.following, duration: [30, 30] } },
   };

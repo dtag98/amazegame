@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createEnemy, enemySettings } from './enemy.js';
 import { createMaze } from './maze.js';
 import { createNavigation, distanceBetween } from './navigation.js';
-import { chooseSocial, createEncounterGestures, createMotionHistory, createSocialAction, socialSettings } from './social.js';
+import { createMotionHistory, createSocialAction, socialSettings } from './social.js';
 
 const hall = ['###########', ...Array(9).fill('#.........#'), '###########'];
 const hallMaze = createMaze(hall);
@@ -101,71 +101,20 @@ test('directional tracking detects forward/backward, approach, and an orbit', ()
   assert.ok(orbit.detect(center).patterns.includes('circling'));
 });
 
-test('ordinary social actions are rare and never select a key gesture', () => {
-  assert.deepEqual(chooseSocial(socialSettings, 2, ['circling'], null, () => 0), {
-    name: 'circling', reason: 'Reacted to circling',
-  });
-  assert.equal(chooseSocial(socialSettings, 2, ['strafing'], null, () => 0.99), null);
-  assert.equal(chooseSocial(socialSettings, 4, [], null, () => 0.5), null);
-  assert.equal(chooseSocial(socialSettings, 2, [], null, () => 0.5), null);
-  assert.equal(chooseSocial(socialSettings, 6, ['strafing'], null, () => 0), null);
-  assert.equal(chooseSocial(socialSettings, 0.9, [], null, () => 0), null);
-  const excluded = new Set(['w-s-spam', 'a-d-spam', 'wasd-spam', 'copying', 'backing-away']);
-  for (let i = 0; i < 100; i++) {
-    const result = chooseSocial({ ...socialSettings, nearChance: 1 }, 2, [], null, () => i / 100);
-    assert.ok(result && !excluded.has(result.name));
-  }
-});
-
-test('the first back-away and the rare probe are each tried once per encounter', () => {
-  const accepted = createEncounterGestures(socialSettings, () => 0.02);
-  assert.equal(accepted.opening().name, 'backing-away');
-  assert.equal(accepted.opening().probe, true);
-  assert.equal(accepted.opening(), null);
-  const declined = createEncounterGestures(socialSettings, () => 0.66);
-  assert.equal(declined.opening(), null);
-  assert.equal(declined.opening(), null);
-  assert.equal(declined.opening(), null);
-});
-
-test('an echo requires matching taps and movement, and rolls only once per burst and cooldown', () => {
-  const patterns = ['strafing'];
-  const input = [1, -1, 1].map(strafe => ({ strafe, forward: 0, duration: 0.1 }));
-  let rolls = 0;
-  const draws = [0.76, 0.74, 0.9];
-  const gestures = createEncounterGestures(socialSettings, () => draws[rolls++]);
-  assert.equal(gestures.echo(0, [], input, true), null);
-  assert.equal(gestures.echo(0, patterns, [], true), null);
-  assert.equal(rolls, 0);
-  assert.equal(gestures.echo(0, patterns, input, true), null);
-  assert.equal(gestures.echo(2, patterns, input, true), null);
-  gestures.echo(0, [], [], true);
-  assert.equal(gestures.echo(1, patterns, input, true), null);
-  assert.equal(gestures.echo(2, patterns, input, true), null);
-  assert.equal(rolls, 1);
-  gestures.echo(0, [], [], true);
-  assert.deepEqual(gestures.echo(0, patterns, input, true).copy, input);
-  assert.equal(rolls, 3);
-});
-
-test('automatic mimicking opens by following and can reciprocate recent matching player strafing', () => {
+test('trusted following can copy a fresh player strafe burst', () => {
   const player = hallMaze.cellCenter(4, 6);
-  const settings = { ...enemySettings, social: { ...socialSettings,
-    greetingChance: 0, probeChance: 0, nearChance: 0, midChance: 0 } };
-  const enemy = createEnemy({ layout: hall, maze: hallMaze, player, settings, random: () => 0 });
+  const enemy = createEnemy({ layout: hall, maze: hallMaze, player, random: () => 0 });
   Object.assign(enemy.position, hallMaze.cellCenter(4, 4));
+  enemy.forceAction('observing');
+  enemy.automatic();
   enemy.update(0, [player]);
   assert.equal(enemy.action, 'following');
-  for (let i = 0; i < 7; i++) {
-    enemy.update(0.09, [player], Math.PI / 2, { forward: 0, strafe: i % 2 ? -1 : 1 });
-    assert.equal(enemy.action, 'following');
-  }
-  for (let i = 0; i < 10 && enemy.action !== 'copying'; i++) {
+  for (let i = 0; i < 12 && enemy.action !== 'copying'; i++) {
     player.z += i % 2 ? -0.12 : 0.12;
     enemy.update(0.09, [player], Math.PI / 2, { forward: 0, strafe: i % 2 ? -1 : 1 });
   }
   assert.equal(enemy.action, 'copying');
-  assert.match(enemy.debugSnapshot(player).reason, /Echoed/);
+  assert.match(enemy.debugSnapshot(player).reason, /Copied the player/);
 });
 
 test('blocked social actions fall back without rerolling each frame in a narrow corridor', () => {
@@ -187,17 +136,4 @@ test('blocked social actions fall back without rerolling each frame in a narrow 
   assert.equal(calls, initialCalls);
   assert.deepEqual(enemy.position, position);
 
-  const actions = Object.fromEntries(Object.entries(socialSettings.actions).map(([name, action]) =>
-    [name, { ...action, weight: Number(name === 'circling') }]));
-  const automatic = createEnemy({
-    layout: narrow, maze, player, random: () => 0,
-    settings: { ...enemySettings, social: { ...socialSettings, actions, greetingChance: 0 } },
-  });
-  Object.assign(automatic.position, position);
-  automatic.update(0, [player]);
-  assert.equal(automatic.action, 'following');
-  assert.match(automatic.debugSnapshot(player).reason, /No safe circling/);
-  for (let i = 0; i < 20; i++) automatic.update(0.02, [player]);
-  assert.equal(automatic.action, 'following');
-  assert.ok(automatic.position.x > position.x);
 });

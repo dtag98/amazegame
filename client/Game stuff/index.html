@@ -8,11 +8,15 @@
   <body>
     <main id="view" aria-label="First-person maze"></main>
     <progress id="stamina" aria-label="Stamina" value="1" max="1" hidden></progress>
+    <div id="voice-indicator" role="status" hidden></div>
     <section id="controls" aria-labelledby="title">
       <h1 id="title">Maze playtest</h1>
       <p id="instructions">WASD to move, Left Shift to sprint, mouse to look, Esc to release the mouse.</p>
       <button id="start" type="button">Start playtest</button>
       <button id="retry" type="button" hidden>Retry</button>
+      <button id="microphone" type="button">Enable microphone</button>
+      <p><label><input id="repeat-voice" type="checkbox"> Let the mimic repeat my voice</label></p>
+      <p id="microphone-status" role="status"></p>
       <p id="status" role="status"></p>
     </section>
     <script type="module" src="./main.js"></script>

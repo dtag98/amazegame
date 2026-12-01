@@ -16,6 +16,21 @@ body {
   height: 100%;
 }
 
+#voice-indicator {
+  position: fixed;
+  bottom: 1rem;
+  left: 1rem;
+  padding: 0.25rem 0.5rem;
+  background: #182831;
+  color: #f6f4ed;
+  border-radius: 0.25rem;
+  pointer-events: none;
+}
+
+#microphone-status:empty {
+  display: none;
+}
+
 #stamina {
   position: fixed;
   bottom: 1.25rem;

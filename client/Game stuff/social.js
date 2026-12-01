@@ -1,12 +1,10 @@
-import { keepsSeparation, sampleRange, selectAction } from './mimic-actions.js';
+import { keepsSeparation, sampleRange } from './mimic-actions.js';
 import { distanceBetween } from './navigation.js';
-import { approximateJiggle, createKeyboardGesture, hasReversals, keyboardSettings, movementVector } from './keyboard-motion.js';
+import { createKeyboardGesture, keyboardSettings, movementVector } from './keyboard-motion.js';
 
 export const socialSettings = Object.freeze({
   enabled: true,
-  range: 5, near: 3, personal: 1,
-  midChance: 0.06, nearChance: 0.14, reactionChance: 0.15,
-  greetingChance: 0.65, probeChance: 0.03, echoChance: 0.75, echoCooldown: 4,
+  range: 5, personal: 1,
   history: 1.6, sampleInterval: 0.08, copyTime: 1,
   minMotion: 0.035, reversals: 2, approachDistance: 0.65,
   stopTime: 0.3, circleAngle: 0.75, circleRadiusVariation: 0.85,
@@ -17,64 +15,21 @@ export const socialSettings = Object.freeze({
   retreat: [0.9, 1.7], sprintRetreat: [2.8, 4.6], arc: [0.6, 1.25], angle: [0.13, 0.28],
   peekRange: 3, peekSteps: [0.6, 0.9, 1.2],
   actions: {
-    'w-s-spam': { weight: 0, duration: [0.9, 2] },
-    'a-d-spam': { weight: 0, duration: [0.9, 2] },
-    'wasd-spam': { weight: 0, duration: [0.9, 2] },
-    circling: { weight: 7, duration: [1, 2.2] },
-    spinning: { weight: 5, duration: [0.65, 1.1] },
-    nodding: { weight: 10, duration: [0.7, 1.4] },
-    'head-shaking': { weight: 10, duration: [0.7, 1.4] },
-    copying: { weight: 0, duration: [0.75, 1.5] },
-    'backing-away': { weight: 0, duration: [0.7, 1.4] },
-    'fake-departure': { weight: 6, duration: [1.3, 2.5] },
-    'startled-sprint': { weight: 5, duration: [0.6, 1] },
-    staring: { weight: 14, duration: [0.6, 1.6] },
-    peeking: { weight: 5, duration: [1.3, 2.5] },
+    'w-s-spam': { duration: [0.9, 2] },
+    'a-d-spam': { duration: [0.9, 2] },
+    'wasd-spam': { duration: [0.9, 2] },
+    circling: { duration: [1, 2.2] },
+    spinning: { duration: [0.65, 1.1] },
+    nodding: { duration: [0.7, 1.4] },
+    'head-shaking': { duration: [0.7, 1.4] },
+    copying: { duration: [0.75, 1.5] },
+    'backing-away': { duration: [0.7, 1.4] },
+    'fake-departure': { duration: [1.3, 2.5] },
+    'startled-sprint': { duration: [0.6, 1] },
+    staring: { duration: [0.6, 1.6] },
+    peeking: { duration: [1.3, 2.5] },
   },
 });
-
-const reactions = {
-  circling: 'circling', stopped: 'staring',
-};
-
-const keyProbes = ['w-s-spam', 'a-d-spam', 'wasd-spam'];
-
-export function createEncounterGestures(settings, random) {
-  let greeted = false;
-  let probed = false;
-  let echoIn = 0;
-  let burstActive = false;
-  return {
-    opening() {
-      if (!greeted) {
-        greeted = true;
-        if (random() < settings.greetingChance) {
-          return { name: 'backing-away', reason: 'Gave the player space at first sight' };
-        }
-        return null;
-      }
-      if (probed) return null;
-      probed = true;
-      if (random() >= settings.probeChance) return null;
-      const index = Math.min(keyProbes.length - 1, Math.floor(random() * keyProbes.length));
-      return { name: keyProbes[index], reason: 'Tested the player with a short gesture', probe: true };
-    },
-    echo(elapsed, patterns, input, eligible) {
-      echoIn = Math.max(0, echoIn - elapsed);
-      const strafe = patterns.includes('strafing') && hasReversals(input, 'strafe', settings.reversals);
-      const forward = patterns.includes('forward/backward') && hasReversals(input, 'forward', settings.reversals);
-      const inBurst = strafe || forward;
-      const fresh = inBurst && !burstActive;
-      burstActive = inBurst;
-      if (!fresh || !eligible || echoIn > 0) return null;
-      echoIn = settings.echoCooldown;
-      if (random() >= settings.echoChance) return null;
-      const axis = strafe ? 'strafe' : 'forward';
-      return { name: 'copying', reason: 'Echoed the player’s key taps',
-        copy: approximateJiggle(input, axis, settings.keyboard, random) };
-    },
-  };
-}
 
 export function createMotionHistory(settings) {
   let time = 0;
@@ -138,15 +93,6 @@ export function createMotionHistory(settings) {
       return { patterns };
     },
   };
-}
-
-export function chooseSocial(settings, distance, patterns, previous, random) {
-  if (distance > settings.range || distance < settings.personal) return null;
-  const signal = Object.keys(reactions).find(pattern => patterns.includes(pattern) && reactions[pattern] !== previous);
-  if (signal && random() < settings.reactionChance) return { name: reactions[signal], reason: `Reacted to ${signal}` };
-  if (random() >= (distance <= settings.near ? settings.nearChance : settings.midChance)) return null;
-  const name = selectAction(settings.actions, previous, random);
-  return Object.hasOwn(settings.actions, name) ? { name, reason: 'Initiated a social interaction' } : null;
 }
 
 export function socialTravelTime(position, route, speed) {

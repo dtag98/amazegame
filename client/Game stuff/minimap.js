@@ -9,7 +9,7 @@ export function mapPoint(bounds, position) {
   };
 }
 
-function createControls(getEnemy, onReset) {
+function createControls(getEnemy, onReset, voice) {
   const controls = document.createElement('fieldset');
   controls.className = 'minimap-controls';
   const legend = document.createElement('legend');
@@ -47,10 +47,32 @@ function createControls(getEnemy, onReset) {
     if (enemy) enemy.setFrozen(!enemy.frozen);
   });
   makeButton('Reset spawns', onReset);
+  const voiceStatus = document.createElement('div');
+  voiceStatus.setAttribute('role', 'status');
+  const clipCount = document.createElement('div');
+  if (voice) {
+    const play = makeButton('Play latest clip', async () => {
+      play.disabled = true;
+      voiceStatus.textContent = 'Loading clip…';
+      const result = await voice.playLatest();
+      voiceStatus.textContent = {
+        played: 'Playing latest clip.',
+        empty: 'No audio clip saved yet.',
+        failed: 'Clip playback failed.',
+        cancelled: 'Clip playback cancelled.',
+      }[result];
+      play.disabled = false;
+    });
+    controls.append(clipCount, voiceStatus);
+  }
   return {
     element: controls,
     update(snapshot) {
       freeze.textContent = snapshot.frozen ? 'Unfreeze enemy' : 'Freeze enemy';
+      if (voice) {
+        const label = `Saved voice clips: ${voice.count()}`;
+        if (clipCount.textContent !== label) clipCount.textContent = label;
+      }
     },
   };
 }
@@ -105,7 +127,7 @@ export function createMinimap(maze, settings = debugSettings, commands) {
   const routeContext = overlay.getContext('2d');
   const stats = document.createElement('div');
   stats.className = 'minimap-stats';
-  const controls = commands && createControls(commands.getEnemy, commands.reset);
+  const controls = commands && createControls(commands.getEnemy, commands.reset, commands.voice);
   map.append(background, overlay, lastKnownDot, enemyDot, playerDot);
   panel.append(map, state, stats);
   if (controls) panel.append(controls.element);
@@ -166,12 +188,14 @@ export function createMinimap(maze, settings = debugSettings, commands) {
       const destination = snapshot.path.at(-1);
       stats.textContent = [
         `Speed ${measure(snapshot.speed, 'm/s')}`,
+        `Hunt step ${snapshot.huntStep} / impatience ${snapshot.impatience}`,
         `Move ${heading(snapshot.moveHeading)} / look ${heading(snapshot.lookHeading)}`,
         `Distance ${measure(snapshot.straightDistance, 'm')} direct / ${measure(snapshot.mazeDistance, 'm')} maze`,
         `Line of sight ${snapshot.lineOfSight ? 'yes' : 'no'}`,
         `Action ${measure(snapshot.actionTime, 's')} / disguise ${measure(snapshot.disguiseTime, 's')}`,
         `Search ${measure(snapshot.searchTime, 's')} / unseen ${measure(snapshot.lostSight, 's')}`,
         `Motion ${snapshot.patterns.join(', ') || '—'}`,
+        ...(snapshot.lastHeard ? [`Last voice ${snapshot.lastHeard.x.toFixed(1)}, ${snapshot.lastHeard.z.toFixed(1)}`] : []),
         `Reason ${snapshot.reason}`,
         snapshot.glanceReason ? `Look back ${snapshot.glanceReason}` : '',
         `Blocked ${snapshot.blocked ? 'yes' : 'no'}${snapshot.frozen ? ' · frozen' : ''}`,
