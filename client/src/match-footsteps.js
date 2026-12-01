@@ -10,7 +10,7 @@ const walkCadence = 2.2;
 const sprintCadence = 3.5;
 const chaseCadence = 3.1;
 
-export function createMatchFootsteps({ url = '/audio/footsteps.wav' } = {}) {
+export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContext } = {}) {
   const actors = new Map();
   const loadingController = new AbortController();
   let context;
@@ -44,7 +44,7 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav' } = {}) {
   async function unlock() {
     if (disposed || !globalThis.AudioContext) return;
     try {
-      context ??= new AudioContext();
+      context ??= audioContext ?? new AudioContext();
       const resumed = context.state === 'running' ? undefined : context.resume();
       if (!buffer) loading ??= load().finally(() => { loading = undefined; });
       await Promise.all([resumed, loading]);
@@ -153,7 +153,7 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav' } = {}) {
       loadingController.abort();
       reset();
       buffer = undefined;
-      if (context && context.state !== 'closed') void context.close().catch(() => {});
+      if (!audioContext && context && context.state !== 'closed') void context.close().catch(() => {});
     },
   };
 }

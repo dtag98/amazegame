@@ -25,7 +25,7 @@ export function prepareMusicLoop(buffer, { loopStart = 0, loopEnd, loopCrossfade
   return { buffer, loopStart: start / sampleRate, loopEnd: end / sampleRate };
 }
 
-export function createMatchMusic({ ambient, chase, volume = 0.2 }) {
+export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext }) {
   const tracks = { ambient, chase };
   const loaded = new Map();
   const loading = new AbortController();
@@ -133,7 +133,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2 }) {
       // The caller invokes unlock from the Enter Maze gesture, before requesting pointer lock.
       try {
         if (!context) {
-          context = new AudioContext();
+          context = audioContext ?? new AudioContext();
           context.onstatechange = update;
         }
         if (context.state !== 'running') await context.resume();
@@ -165,7 +165,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2 }) {
       }
       if (context) {
         context.onstatechange = null;
-        if (context.state !== 'closed') void context.close().catch(() => {});
+        if (!audioContext && context.state !== 'closed') void context.close().catch(() => {});
       }
     },
   };

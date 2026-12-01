@@ -21,7 +21,10 @@ export const enemySettings = Object.freeze({
   hunt: { stepSeconds: 5, speedBonus: 0.65, maxSteps: 3, patience: [1, 0.8, 0.6] },
   cautious: { entryRange: 6, contactRange: 5, gap: [3.5, 4.25], trustTime: 2.5, lostContact: 1.5 },
   trustedCopy: { strafe: 0.65, forward: 0.45, cooldown: 3, quiet: 0.35 },
-  leading: { chance: 0.25, cooldown: 10, distance: [2, 7], waitGap: 4.5, waitTime: 1.5, lookBackEvery: 1.3 },
+  idle: { after: 0.75, tolerance: 0.08 },
+  followSprint: { chance: 0.5, duration: [0.25, 0.45], cooldown: 12 },
+  leading: { chance: 0.65, cooldown: 6, retry: 2, distance: [2, 7], waitGap: 4.5, waitTime: 1.5,
+    recentMovement: 1.25, cornerGrace: 0.65, lookBackEvery: 1, lookBackTime: 0.55 },
   followOffset: { enabled: true, lateral: [0.25, 0.55], forward: 1.15 },
   mimicDurationMin: 5,
   mimicDurationMax: 15,
@@ -174,6 +177,12 @@ export function createEnemy({
   let copyBurst = false;
   let copyQuiet = 0;
   let leadIn = 0;
+  let idleAnchor;
+  let idleTime = 0;
+  let targetMoved = false;
+  let wasSprinting = false;
+  let sprintIn = 0;
+  let sprintRemaining = 0;
   let sideRoute = [];
   let sidePause = null;
   let sidestep = false;
@@ -224,6 +233,10 @@ export function createEnemy({
   const disguised = () => state === 'cautious' || state === 'trusted';
 
   function resetTargetHistory() {
+    idleAnchor = undefined;
+    idleTime = 0;
+    targetMoved = wasSprinting = false;
+    sprintRemaining = 0;
     motion = createMotionHistory(settings.social);
     inputs = createInputHistory(settings.social.history);
     observingInput = false;
@@ -334,6 +347,7 @@ export function createEnemy({
       copyBurst = false;
       copyQuiet = 0;
       leadIn = 0;
+      sprintRemaining = 0;
       if (prior !== 'trusted') {
         motion = createMotionHistory(settings.social);
         inputs = createInputHistory(settings.social.history);
@@ -632,7 +646,10 @@ export function createEnemy({
 
   function runLeading(elapsed, visible) {
     const lead = action;
-    if (!lead.route.length || !visible || distanceBetween(position, target) > settings.leading.waitGap) {
+    const config = settings.leading;
+    lead.unseen = visible ? 0 : lead.unseen + elapsed;
+    const roundingCorner = !visible && lead.unseen <= config.cornerGrace;
+    if (!lead.route.length || (!visible && !roundingCorner) || distanceBetween(position, target) > config.waitGap) {
       lead.waited += elapsed;
       face(target.x - position.x, target.z - position.z, elapsed);
       if (lead.waited >= settings.leading.waitTime) {
@@ -642,13 +659,23 @@ export function createEnemy({
       return;
     }
     lead.waited = 0;
+    const inView = visible && -(position.x - target.x) * Math.sin(lead.playerYaw) -
+      (position.z - target.z) * Math.cos(lead.playerYaw) >= 1;
+    if (inView && lead.lookBacks && lead.lookBackIn <= 0 && lead.lookBackRemaining <= 0) {
+      lead.lookBacks--;
+      lead.lookBackRemaining = config.lookBackTime;
+    }
+    if (lead.lookBackRemaining > 0 && visible) {
+      lead.lookBackRemaining -= elapsed;
+      face(target.x - position.x, target.z - position.z, elapsed);
+      if (lead.lookBackRemaining <= 0) lead.lookBackIn = config.lookBackEvery;
+      return;
+    }
+    lead.lookBackRemaining = 0;
+    lead.lookBackIn = Math.max(0, lead.lookBackIn - elapsed);
     const activeTime = Math.min(elapsed, lead.remaining);
-    const lookingBack = lead.lookBackIn <= 0;
-    move(lead.route, settings.walkSpeed * activeTime, elapsed, true, !lookingBack);
+    move(lead.route, settings.walkSpeed * activeTime, elapsed, true);
     lead.remaining -= activeTime;
-    if (lookingBack) face(target.x - position.x, target.z - position.z, elapsed);
-    lead.lookBackIn -= elapsed;
-    if (lead.lookBackIn <= -0.4) lead.lookBackIn = settings.leading.lookBackEvery;
     lead.blocked = blocked ? lead.blocked + elapsed : 0;
     if (lead.blocked >= settings.blockedTimeout || (lead.remaining <= waypointTolerance && lead.route.length)) {
       action = null;
@@ -656,8 +683,15 @@ export function createEnemy({
     }
   }
 
-  function mimic(elapsed, check, visible, playerYaw) {
+  function mimic(elapsed, check, visible, playerYaw, sprintOnset) {
     if (!target) return;
+    if (!idleAnchor) idleAnchor = { ...target };
+    else if (distanceBetween(idleAnchor, target) >= settings.idle.tolerance) {
+      idleAnchor = { ...target };
+      idleTime = 0;
+      targetMoved = true;
+    } else idleTime += elapsed;
+    sprintIn = Math.max(0, sprintIn - elapsed);
     const forcedAction = override?.action;
     if (!action && retryIn > 0) {
       retryIn = Math.max(0, retryIn - elapsed);
@@ -702,10 +736,12 @@ export function createEnemy({
     }
 
     if (action.name === 'leading') {
+      sprintRemaining = 0;
       runLeading(elapsed, visible);
       return;
     }
     if (action.social) {
+      sprintRemaining = 0;
       runSocial(elapsed);
       return;
     }
@@ -738,7 +774,23 @@ export function createEnemy({
       const excess = Math.max(0, distance - stopGap);
       const scale = Math.min(1, minimumSpeedScale + (1 - minimumSpeedScale) * excess / slowDistance);
       budget = action.holdingGap ? 0 : Math.min(budget * scale, excess);
-      if (!closing && tracking) {
+      const canMatchSprint = !override && !closing && tracking && distance > resumeGap && !action.holdingGap;
+      if (canMatchSprint && sprintOnset && sprintIn <= waypointTolerance) {
+        sprintIn = settings.followSprint.cooldown;
+        if (random() < settings.followSprint.chance) sprintRemaining = sampleRange(settings.followSprint.duration, random);
+      }
+      if (!canMatchSprint) sprintRemaining = 0;
+      const sprintTime = Math.min(activeTime, sprintRemaining);
+      if (sprintTime > 0) {
+        budget = Math.min(excess, sprintTime * settings.sprintSpeed + (activeTime - sprintTime) * settings.walkSpeed);
+        sprintRemaining -= sprintTime;
+      }
+      const settling = !override && !closing && idleTime >= settings.idle.after && distance <= gap + stopInside;
+      if (settling) {
+        action.remaining = Math.max(action.remaining, elapsed);
+        budget = 0;
+      }
+      if (!closing && tracking && !settling && sprintTime === 0) {
         offsetMoved = followOffCenter(activeTime, stopGap, excess, action.holdingGap, budget);
       } else {
         sideRoute = [];
@@ -748,6 +800,7 @@ export function createEnemy({
       if (!tracking) trackingAim = null;
     }
     if (!offsetMoved) move(waypoints, budget, elapsed, true, !tracking);
+    if (blocked) sprintRemaining = 0;
     if (tracking) trackPlayer(activeTime);
     if (following && budget > waypointTolerance && waypoints.length === 0 &&
         distanceBetween(position, target) > settings.separation) blocked = true;
@@ -772,11 +825,13 @@ export function createEnemy({
     }
     if (action.remaining <= 0) {
       action = null;
-      if (following && !override && !closing && visible && leadIn <= waypointTolerance) {
-        leadIn = settings.leading.cooldown;
+      if (following && !override && !closing && visible && targetMoved &&
+          idleTime <= settings.leading.recentMovement && leadIn <= waypointTolerance) {
+        leadIn = settings.leading.retry;
         if (random() < settings.leading.chance) {
           beginAction('leading', true, null, 'Moved ahead to lead the player', { playerYaw });
-          if (!action) {
+          if (action) leadIn = settings.leading.cooldown;
+          else {
             retryIn = 0;
             beginAction('following', false, null, 'No safe lead route; resumed following');
           }
@@ -856,6 +911,10 @@ export function createEnemy({
   function updateGaze(elapsed, visible, sprinted, deliberate, tracking) {
     gaze.update(elapsed, {
       position, player: target, bodyYaw: yaw, visible, sprinted, deliberate, tracking, trackingBearing,
+      canLook(angle) {
+        const reach = settings.gaze.glanceClearance;
+        return maze.hasClearSegment(position, { x: position.x + Math.sin(angle) * reach, z: position.z + Math.cos(angle) * reach });
+      },
       candidates() {
         const anchor = navigation.cellAt(position, settings.radius);
         if (!anchor) return [];
@@ -1049,12 +1108,15 @@ export function createEnemy({
       }
 
       const previous = action?.name;
+      const sprinted = Boolean(input?.sprinted);
+      const sprintOnset = sprinted && !wasSprinting;
+      wasSprinting = sprinted;
       if (state === 'cautious') checkPlayer(elapsed, check, visible, straightDistance);
-      if (state === 'trusted') mimic(elapsed, check, visible, playerYaw);
+      if (state === 'trusted') mimic(elapsed, check, visible, playerYaw, sprintOnset);
       if (disguised()) {
         const name = action?.name ?? previous;
-        const deliberate = ['spinning', 'nodding', 'head-shaking', 'staring'].includes(name);
-        updateGaze(elapsed, visible, Boolean(input?.sprinted), deliberate,
+        const deliberate = ['spinning', 'nodding', 'head-shaking', 'staring', 'leading'].includes(name);
+        updateGaze(elapsed, visible, sprinted, deliberate,
           name === 'following' || name === 'observing' || state === 'cautious');
         return lookTowardVoice(elapsed, voice);
       }

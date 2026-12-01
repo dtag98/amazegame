@@ -89,7 +89,10 @@ test('a copy needs fresh movement and a new burst after the cooldown', () => {
 
 test('a fresh A/D burst can interrupt a lead', () => {
   const { enemy, tick } = copyFixture(0, true);
-  for (let frame = 0; frame < 30 && enemy.action !== 'leading'; frame++) tick();
+  for (let frame = 0; frame < 30 && enemy.action !== 'leading'; frame++) {
+    if (frame === 10) tick('forward', 1);
+    else tick();
+  }
   assert.equal(enemy.action, 'leading');
   for (const sign of [1, 1, -1, -1, 1, 1]) tick('strafe', sign);
   assert.equal(enemy.action, 'copying');
@@ -106,15 +109,68 @@ test('a lead favors a reachable dead end and gives up if the player stays behind
   });
   assert.deepEqual(lead.route.at(-1).cell, { row: 1, column: 11 });
 
-  const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, settings, random: () => 0 });
+  let playerOccluded = false;
+  const watchedMaze = { ...corridorMaze,
+    hasClearSegment(from, to, radius) {
+      if (playerOccluded && to === player) return false;
+      return corridorMaze.hasClearSegment(from, to, radius);
+    },
+  };
+  const enemy = createEnemy({ layout: corridor, maze: watchedMaze, player, settings, random: () => 0 });
   Object.assign(enemy.position, position);
   enemy.forceState('trusted');
   enemy.automatic();
-  for (let step = 0; step < 25 && enemy.action !== 'leading'; step++) enemy.update(0.1, [player], -Math.PI / 2);
+  for (let step = 0; step < 25 && enemy.action !== 'leading'; step++) {
+    if (step === 10) player.x += 0.18;
+    enemy.update(0.1, [player], -Math.PI / 2);
+  }
   assert.equal(enemy.action, 'leading');
+  for (let step = 0; step < 6; step++) enemy.update(0.1, [player], -Math.PI / 2);
+  const beforeCorner = enemy.position.x;
+  playerOccluded = true;
+  for (let step = 0; step < 2; step++) enemy.update(0.1, [player], -Math.PI / 2);
+  assert.equal(enemy.action, 'leading');
+  assert.ok(enemy.position.x > beforeCorner);
+  playerOccluded = false;
   for (let step = 0; step < 50; step++) enemy.update(0.1, [player], -Math.PI / 2);
   assert.ok(enemy.position.x > position.x);
   assert.equal(enemy.action, 'following');
+});
+
+test('a trusted mimic settles at its follow gap and walks again when the player moves', () => {
+  const player = corridorMaze.cellCenter(1, 6);
+  const settings = { ...enemySettings, mimicDurationMin: 30, mimicDurationMax: 30 };
+  const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, settings, random: () => 0 });
+  Object.assign(enemy.position, { x: player.x - 2, z: player.z });
+  enemy.forceState('trusted');
+  enemy.automatic();
+  for (let tick = 0; tick < 20; tick++) enemy.update(0.05, [player], -Math.PI / 2);
+  const settled = { ...enemy.position };
+  for (let tick = 0; tick < 70; tick++) enemy.update(0.05, [player], -Math.PI / 2);
+  assert.deepEqual(enemy.position, settled);
+  assert.equal(enemy.action, 'following');
+  player.x += 1;
+  for (let tick = 0; tick < 8; tick++) enemy.update(0.05, [player], -Math.PI / 2);
+  assert.ok(enemy.position.x > settled.x);
+});
+
+test('a trusted follower matches a sprint briefly and ignores a second onset during cooldown', () => {
+  const player = corridorMaze.cellCenter(1, 7);
+  const settings = { ...settingsFor('following'), mimicDurationMin: 30, mimicDurationMax: 30,
+    leading: { ...enemySettings.leading, chance: 0 } };
+  const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, settings, random: () => 0 });
+  Object.assign(enemy.position, { x: player.x - 4, z: player.z });
+  enemy.forceState('trusted');
+  enemy.automatic();
+  enemy.update(0.05, [player], -Math.PI / 2);
+  const speeds = [];
+  for (let frame = 0; frame < 12; frame++) {
+    player.x += 0.16;
+    enemy.update(0.05, [player], -Math.PI / 2, { forward: 1, sprinted: frame !== 7 });
+    speeds.push(enemy.debugSnapshot(player).speed);
+  }
+  assert.ok(speeds[0] > settings.walkSpeed);
+  assert.ok(speeds.slice(5).every(speed => speed <= settings.walkSpeed + 1e-6));
 });
 
 test('the mimic can take a clear path into the player’s view and lead along an ordinary corridor', () => {

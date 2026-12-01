@@ -1,7 +1,7 @@
 const consentedClose = 4000;
 const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
 
-export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, onWaitingChat, timing = {} }) {
+export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, onWaitingChat, onAudioGesture, timing = {} }) {
   const {
     leaveTimeoutMs = 1500,
     recoveryTimeoutMs = 10000,
@@ -66,7 +66,10 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
         const join = document.createElement('button');
         join.type = 'button';
         join.className = 'secondary';
-        join.addEventListener('click', () => enter(() => client.joinById(lobby.id), lobby.id));
+        join.addEventListener('click', () => {
+          onAudioGesture?.();
+          return enter(() => client.joinById(lobby.id), lobby.id);
+        });
         element.append(name, host, occupancy, join);
         list.append(element);
         row = { element, name, host, occupancy, join };
@@ -349,8 +352,12 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     return exit.recovery;
   }
 
-  create.addEventListener('click', () => enter(() => client.create('game')));
-  createDev?.addEventListener('click', () => enter(() => client.create('game', { dev: true })));
+  const createRoom = options => {
+    onAudioGesture?.();
+    return enter(() => client.create('game', options));
+  };
+  create.addEventListener('click', () => createRoom());
+  createDev?.addEventListener('click', () => createRoom({ dev: true }));
   restartMode?.addEventListener('change', () => room?.send('lobby:restart-mode', restartMode.value));
   lobbyChat?.addEventListener('submit', event => {
     event.preventDefault();

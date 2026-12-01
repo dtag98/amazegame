@@ -5,7 +5,7 @@ import { createLivePlayback, startLiveCapture } from './live-voice.js';
 
 const micNotice = 'Nearby players can hear you live, and the mimic may replay your voice.';
 
-export function createMultiplayerVoice(room, button, status) {
+export function createMultiplayerVoice(room, button, status, audioContext) {
   const receiver = createVoiceReceiver();
   let context;
   let playback;
@@ -63,7 +63,7 @@ export function createMultiplayerVoice(room, button, status) {
   async function unlock() {
     if (disposed || !globalThis.AudioContext) return false;
     try {
-      context ??= new AudioContext();
+      context ??= audioContext ?? new AudioContext();
       if (context.state === 'suspended') await context.resume();
       return context.state === 'running';
     } catch {
@@ -207,7 +207,7 @@ export function createMultiplayerVoice(room, button, status) {
       livePlayback.dispose();
       receiver.clear();
       stopPlayback();
-      if (context && context.state !== 'closed') void context.close().catch(() => {});
+      if (!audioContext && context && context.state !== 'closed') void context.close().catch(() => {});
       button.removeEventListener('click', toggle);
     },
   };

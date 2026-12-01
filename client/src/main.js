@@ -21,6 +21,17 @@ const gameFullscreen = createGameFullscreen({
 const pointerLockError = 'Could not capture the mouse. Click Enter Maze to try again.';
 let csrf = '';
 let mazeView;
+let matchAudio;
+function prepareMatchAudio() {
+  if (!globalThis.AudioContext) return;
+  try {
+    matchAudio ??= new AudioContext();
+    if (matchAudio.state === 'suspended') void matchAudio.resume().catch(() => {});
+  } catch {
+    // The match remains playable when audio is unavailable.
+  }
+  return matchAudio;
+}
 function appendChat(list, message) {
   const li = document.createElement('li');
   li.textContent = `${message.username}: ${message.message}`;
@@ -38,6 +49,7 @@ const gameSession = createGameSession({
       micButton: document.querySelector('#maze-mic'),
       micStatus: document.querySelector('#maze-mic-status'),
       room,
+      audioContext: matchAudio,
       sendInput: gameSession.sendInput,
       onLockError: () => { gameControlStatus.textContent = pointerLockError; },
       onReplayStatus: message => { gameControlStatus.textContent = message; },
@@ -50,6 +62,7 @@ const gameSession = createGameSession({
 const lobbyFlow = createLobbyFlow({
   client: new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`),
   status,
+  onAudioGesture: prepareMatchAudio,
   onWaitingChat: message => appendChat('#lobby-messages', message),
   onAccount: () => {
     if (!logoutButton.hidden) accountArea.hidden = false;
