@@ -1136,8 +1136,9 @@ export function createEnemy({
           distanceBetween(position, target) <= settings.captureDistance && canSee(target)) {
         if (onCapture) {
           const capturedPlayer = target;
+          const pose = { x: position.x, z: position.z, yaw: this.facingYaw, pitch: this.lookPitch };
           releaseTarget('Caught the player and resumed approaching');
-          onCapture(capturedPlayer);
+          onCapture(capturedPlayer, pose);
           return;
         }
         caught = true;

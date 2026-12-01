@@ -170,6 +170,25 @@ function readMazeInput(data) {
   };
 }
 
+class Capture extends Schema {
+  constructor(round, player, mimic) {
+    super();
+    this.round = round;
+    this.playerX = player.x;
+    this.playerZ = player.z;
+    this.playerYaw = player.yaw;
+    this.playerPitch = player.pitch;
+    this.mimicX = mimic.x;
+    this.mimicZ = mimic.z;
+    this.mimicYaw = mimic.yaw;
+    this.mimicPitch = mimic.pitch;
+  }
+}
+defineTypes(Capture, {
+  round: 'number', playerX: 'number', playerZ: 'number', playerYaw: 'number', playerPitch: 'number',
+  mimicX: 'number', mimicZ: 'number', mimicYaw: 'number', mimicPitch: 'number',
+});
+
 class Player extends Schema {
   constructor(id, username) {
     super();
@@ -189,6 +208,7 @@ class Player extends Schema {
 defineTypes(Player, {
   id: 'string', username: 'string', x: 'number', y: 'number', z: 'number',
   yaw: 'number', pitch: 'number', stamina: 'number', caught: 'boolean', stepMode: 'uint8', chaseMusic: 'boolean',
+  capture: Capture,
 });
 
 class Mimic extends Schema {
@@ -328,7 +348,7 @@ class GameRoom extends Room {
         layout,
         maze,
         players: spawns.map(({ position }) => position),
-        onCapture: player => this.markCaught(player),
+        onCapture: (player, pose) => this.markCaught(player, pose),
         canOccupyBody: (x, z) => this.clearOfPlayers(x, z, enemySettings.radius),
       });
       if (!enemy) throw new Error('The match has no valid mimic spawn.');
@@ -345,6 +365,7 @@ class GameRoom extends Room {
       player.yaw = yaw;
       player.pitch = 0;
       player.stamina = 1;
+      player.capture = undefined;
       player.caught = false;
       player.stepMode = stepModes.idle;
       player.chaseMusic = false;
@@ -401,12 +422,13 @@ class GameRoom extends Room {
     this.lobbyTools?.update(this.enemy, now);
   }
 
-  markCaught(player) {
+  markCaught(player, pose) {
     if (this.matchPlayers.get(player.id)?.player !== player) return;
     this.matchPlayers.delete(player.id);
     this.voice.retire(player.id);
     player.stepMode = stepModes.idle;
     player.chaseMusic = false;
+    if (pose) player.capture = new Capture(this.state.round, player, pose);
     player.caught = true;
     this.endRound(player);
   }

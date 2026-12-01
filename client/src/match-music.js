@@ -33,6 +33,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
   let context;
   let current;
   let pending;
+  let paused = false;
   let disposed = false;
 
   function warn(cue, error) {
@@ -63,6 +64,15 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
       source.disconnect();
     }
     gain?.disconnect();
+  }
+
+  function stopPlayback() {
+    pending = undefined;
+    if (!current) return;
+    const { source, gain } = current;
+    current = undefined;
+    disconnect(source, gain);
+    source.stop();
   }
 
   function start(cue, track) {
@@ -110,7 +120,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
   }
 
   function update() {
-    if (disposed || context?.state !== 'running') return;
+    if (disposed || paused || context?.state !== 'running') return;
     if (current) {
       if (!current.fading && current.cue !== desired) fadeOut(current);
       return;
@@ -151,18 +161,18 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
       desired = cue;
       update();
     },
+    setPaused(value) {
+      if (disposed || paused === value) return;
+      paused = value;
+      if (paused) stopPlayback();
+      else update();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       loading.abort();
       loaded.clear();
-      pending = undefined;
-      if (current) {
-        const { source, gain } = current;
-        current = undefined;
-        disconnect(source, gain);
-        source.stop();
-      }
+      stopPlayback();
       if (context) {
         context.onstatechange = null;
         if (!audioContext && context.state !== 'closed') void context.close().catch(() => {});
