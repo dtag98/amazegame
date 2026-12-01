@@ -846,14 +846,18 @@ test('multiplayer capture reports only its target and the same mimic pursues a s
     layout: corridor, maze: corridorMaze, players: [victim, survivor],
     settings: { ...enemySettings, spawnPathDistance: 1, spawnStraightDistance: 1 },
     random: () => 0,
-    onCapture: player => captures.push(player.id),
+    onCapture: (player, pose) => captures.push({ player: player.id, pose }),
   });
   Object.assign(enemy.position, { x: victim.x + 0.8, z: victim.z });
   enemy.forceState('chasing');
   enemy.automatic();
+  const expectedCapture = {
+    player: victim.id,
+    pose: { x: victim.x + 0.8, z: victim.z, yaw: enemy.facingYaw, pitch: enemy.lookPitch },
+  };
 
   enemy.update(0, [survivor, victim], 0, null, null, getPlayerControls);
-  assert.deepEqual(captures, [victim.id]);
+  assert.deepEqual(captures, [expectedCapture]);
   assert.deepEqual(observed, [victim.id]);
   assert.equal(enemy.caught, false);
   assert.equal(enemy.state, 'approaching');
@@ -863,7 +867,7 @@ test('multiplayer capture reports only its target and the same mimic pursues a s
 
   enemy.update(0.1, [survivor], 0, null, null, getPlayerControls);
   assert.deepEqual(observed, [victim.id, survivor.id]);
-  assert.deepEqual(captures, [victim.id]);
+  assert.deepEqual(captures, [expectedCapture]);
   assert.ok(enemy.position.x > victim.x + 0.8);
 });
 

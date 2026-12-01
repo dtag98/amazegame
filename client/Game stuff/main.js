@@ -4,6 +4,7 @@ import { createMazeView } from './maze-view.js';
 import { createMaze, dimensions } from './maze.js';
 import { createMicrophone } from './microphone.js';
 import { createMinimap, debugSettings } from './minimap.js';
+import { stepModes } from '../../shared/maze/movement-audio.js';
 import { stepPlayer } from '../../shared/maze/player-motion.js';
 import { choosePlayerSpawn } from './spawn.js';
 import { createSprint } from './sprint.js';
@@ -34,6 +35,7 @@ function startPlaytest() {
   let position;
   let sprint;
   let enemy;
+  let enemyModel;
   let yaw;
   let pitch;
   let voiceNotice = '';
@@ -83,12 +85,13 @@ function startPlaytest() {
     pitch = 0;
     sprint = createSprint();
     enemy = createEnemy({ layout, maze, player: position });
+    enemyModel?.resetLocomotion();
     clearInput();
   }
 
   resetSpawns();
   const mazeView = createMazeView(view, maze);
-  const enemyModel = mazeView.addSuit();
+  enemyModel = mazeView.addSuit({ fitWalls: true, mimic: true });
   const minimap = createMinimap(maze, debugSettings, {
     getEnemy: () => enemy,
     reset: resetSpawns,
@@ -223,15 +226,20 @@ function startPlaytest() {
     if (playing) clips.sample(elapsed, voice.loud);
 
     if (enemy) {
+      const { x, z } = enemy.position;
       if (playing) {
         enemy.update(elapsed, players, yaw, { forward, strafe, sprinted }, voice.detected ? position : null);
         if (enemy.caught) showCaught();
       }
+      const dx = enemy.position.x - x;
+      const dz = enemy.position.z - z;
+      const moved = (dx !== 0 || dz !== 0) && !enemy.caught;
       enemyModel.setPose({
         ...enemy.position,
         yaw: enemy.facingYaw,
         pitch: enemy.lookPitch,
-      });
+        stepMode: moved ? (enemy.state === 'chasing' ? stepModes.fast : stepModes.walk) : stepModes.idle,
+      }, { dx, dz, elapsed, reposition: false });
       minimap?.update(position, enemy, isPlaying(), now);
     } else {
       enemyModel.setPose(null);

@@ -1,14 +1,11 @@
 import { createSpatialOutput, voiceClipSettings } from '../Game stuff/voice-clips.js';
-import { stepModes } from '../../shared/maze/movement-audio.js';
+import { footstepCadence } from '../../shared/maze/movement-audio.js';
 
 // Leave about 7 ms before each strike for the 6 ms attack.
 const impactOffsets = [1.677, 2.477, 4.198, 5.906, 7.665, 10.529, 13.453];
 const impactDuration = 0.24;
 const attack = 0.006;
 const release = 0.035;
-const walkCadence = 2.2;
-const sprintCadence = 3.5;
-const chaseCadence = 3.1;
 
 export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContext } = {}) {
   const actors = new Map();
@@ -111,23 +108,29 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContex
     if (!buffer || context.state !== 'running') return;
     let actor = actors.get(actorId);
     if (pose) actor?.spatial?.move(pose, true);
-    if (mode !== stepModes.walk && mode !== stepModes.fast) {
+    const cadence = footstepCadence(mode, mimic);
+    if (!cadence) {
       if (actor?.phase !== undefined) {
         actor.phase = undefined;
+        actor.beatIndex = -1;
         releaseImpacts(actor);
       }
       return;
     }
     if (!actor) {
-      actor = { variant: nextVariant++ % offsets.length, impacts: new Set() };
+      actor = { variant: nextVariant++ % offsets.length, impacts: new Set(), beatIndex: -1 };
       actors.set(actorId, actor);
     }
-    const cadence = mode === stepModes.walk ? walkCadence : mimic ? chaseCadence : sprintCadence;
     const phase = actor.phase === undefined ? 1 : actor.phase + Math.max(0, elapsed) * cadence;
     actor.phase = phase % 1;
-    if (phase < 1) return;
-    if (pose && Math.hypot(pose.enemy.x - pose.player.x, pose.enemy.z - pose.player.z) >= voiceClipSettings.spatialRange) return;
-    playImpact(actor, pose);
+    const strike = phase >= 1;
+    if (strike) {
+      actor.beatIndex++;
+      if (!pose || Math.hypot(pose.enemy.x - pose.player.x, pose.enemy.z - pose.player.z) < voiceClipSettings.spatialRange) {
+        playImpact(actor, pose);
+      }
+    }
+    return { index: actor.beatIndex, phase: actor.phase, strike };
   }
 
   function remove(actorId) {

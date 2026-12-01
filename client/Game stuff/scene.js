@@ -9,6 +9,7 @@ const flashlightSettings = Object.freeze({
   penumbra: 0.35,
   decay: 2,
 });
+const captureExposure = 0.14;
 
 function wallGeometry({ bounds, columns, rows, walls }, height) {
   const positions = [];
@@ -137,5 +138,16 @@ export function createScene(maze, wallHeight, camera) {
   ceiling.receiveShadow = true;
   scene.add(ceiling);
 
-  return scene;
+  function aimCaptureLight(target, strength) {
+    flashlight.target.position.set(0, eyeOffset, -1);
+    flashlight.intensity = intensity;
+    if (!target || strength <= 0) return;
+
+    const distance = flashlight.position.distanceTo(target);
+    const closeIntensity = intensity * captureExposure * THREE.MathUtils.clamp(distance ** 2, 0.025, 1);
+    flashlight.target.position.lerp(target, strength);
+    flashlight.intensity = THREE.MathUtils.lerp(intensity, closeIntensity, THREE.MathUtils.smoothstep(strength, 0, 0.55));
+  }
+
+  return { scene, aimCaptureLight };
 }

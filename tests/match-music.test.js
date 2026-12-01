@@ -176,6 +176,40 @@ test('only the latest cue starts after changing direction during a fade', async 
   assert.deepEqual(audio.starts.map(source => source.buffer.url), [ambient.url, ambient.url]);
 });
 
+test('capture pause stops music immediately and resumes the newest decoded cue', async t => {
+  const audio = fixture(t);
+  await audio.music.unlock();
+  await flush();
+  const [first] = audio.starts;
+  audio.advance(0.1);
+  audio.music.setPaused(true);
+  assert.equal(first.endTime, 0.1);
+  assert.equal(first.disconnected, true);
+
+  audio.music.setChasing(true);
+  await flush();
+  assert.equal(audio.playing.size, 0);
+  audio.music.setPaused(false);
+  await flush();
+  assert.deepEqual(audio.starts.map(source => source.buffer.url), [ambient.url, chase.url]);
+  assert.equal(audio.requests.length, 2);
+});
+
+test('decoding may finish during capture pause without starting audio', async t => {
+  const pending = Promise.withResolvers();
+  const audio = fixture(t, { decode: url => url === ambient.url ? pending.promise : decoded(url) });
+  await audio.music.unlock();
+  audio.music.setPaused(true);
+  pending.resolve(decoded(ambient.url));
+  await flush();
+  assert.equal(audio.starts.length, 0);
+
+  audio.music.setPaused(false);
+  await flush();
+  assert.deepEqual(audio.starts.map(source => source.buffer.url), [ambient.url]);
+  assert.equal(audio.requests.length, 2);
+});
+
 test('a cue changed during an audio interruption takes effect when the context recovers', async t => {
   const audio = fixture(t);
   await audio.music.unlock();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMultiplayerVoice } from '../client/src/mimic-voice.js';
+import { labelLiveFrame, liveFrameBytes } from '../shared/maze/voice-wire.js';
 
 function voiceFixture(t, getUserMedia) {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -20,10 +21,19 @@ function voiceFixture(t, getUserMedia) {
   const sent = [];
   const button = Object.assign(new EventTarget(), { setAttribute() {} });
   const status = { textContent: '' };
-  const room = { onMessage: () => () => {}, send: (...message) => sent.push(message) };
+  const handlers = new Map();
+  const send = (...message) => sent.push(message);
+  const room = {
+    onMessage(type, handler) {
+      handlers.set(type, handler);
+      return () => handlers.delete(type);
+    },
+    send,
+    sendBytes: send,
+  };
   const voice = createMultiplayerVoice(room, button, status);
   t.after(() => voice.dispose());
-  return { voice, sent, status };
+  return { voice, sent, status, button, receive: (type, payload) => handlers.get(type)?.(payload) };
 }
 
 test('the match mic requires a toggle, pauses outside play, and releases its input when turned off', async t => {
@@ -83,4 +93,104 @@ test('capture and respawn preserve the mic toggle and do not reopen the device',
   assert.equal(track.enabled, true);
   assert.equal(permissionRequests, 1);
   assert.deepEqual(sent, [['voice:mic', true]]);
+});
+
+test('cinematic mute blocks toggles and pauses an enabled mic until spectating begins', async t => {
+  let permissionRequests = 0;
+  const track = Object.assign(new EventTarget(), {
+    enabled: false, readyState: 'live', stop() { this.readyState = 'ended'; },
+  });
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const { voice, sent, button } = voiceFixture(t, async () => {
+    permissionRequests++;
+    return stream;
+  });
+
+  voice.setCapturePaused(true);
+  button.dispatchEvent(new Event('click'));
+  await voice.toggle();
+  assert.equal(permissionRequests, 0);
+  voice.setCapturePaused(false);
+  assert.equal(track.enabled, false);
+
+  voice.setPlaying(true);
+  await voice.toggle();
+  assert.equal(track.enabled, true);
+  voice.setCapturePaused(true);
+  voice.setSpectating(true);
+  voice.setPlaying(true);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(button.disabled, true);
+  assert.equal(track.enabled, false);
+  assert.equal(track.readyState, 'live');
+  assert.equal(await voice.playLatest(), 'cancelled');
+
+  voice.setCapturePaused(false);
+  assert.equal(button.disabled, false);
+  assert.equal(track.enabled, true);
+  assert.equal(permissionRequests, 1);
+  assert.deepEqual(sent, [['voice:mic', true]]);
+});
+
+test('cinematic mute stops spectator playback and rejects queued mic audio', async t => {
+  const track = Object.assign(new EventTarget(), {
+    enabled: false, readyState: 'live', stop() { this.readyState = 'ended'; },
+  });
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const { voice, sent, receive } = voiceFixture(t, async () => stream);
+  let now = 1;
+  let worklet;
+  const playback = [];
+  Object.defineProperty(globalThis.AudioContext.prototype, 'currentTime', { get: () => now });
+  Object.assign(globalThis.AudioContext.prototype, {
+    audioWorklet: { async addModule() {} },
+    createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: samples => samples.fill(0.1) }),
+    createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+    createGain: () => ({ gain: {}, connect() {}, disconnect() {} }),
+    createBuffer: (_channels, length) => ({ getChannelData: () => new Float32Array(length) }),
+    createBufferSource: () => ({
+      connect() {},
+      start() { playback.push(this); },
+      stop() { this.stopped = true; },
+      disconnect() {},
+    }),
+  });
+  globalThis.document = { baseURI: 'http://maze.test', hidden: false, hasFocus: () => true };
+  globalThis.AudioWorkletNode = class {
+    port = { close() {} };
+    constructor() { worklet = this; }
+    disconnect() {}
+  };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.AudioWorkletNode;
+  });
+  const samples = new Uint8Array(liveFrameBytes);
+  const frame = labelLiveFrame('peer', samples);
+  const micFrame = time => worklet.port.onmessage({ data: { samples, time } });
+
+  voice.setPlaying(true);
+  await voice.toggle();
+  voice.setCapturePaused(true);
+  voice.setSpectating(true);
+  voice.update(0.1, false);
+  micFrame(now);
+  receive('voice:dead', frame);
+  assert.equal(playback.length, 0);
+  assert.deepEqual(sent, [['voice:mic', true]]);
+
+  voice.setCapturePaused(false);
+  now += 0.05;
+  voice.update(0.1, false);
+  micFrame(now - 0.05);
+  assert.deepEqual(sent, [['voice:mic', true]]);
+  micFrame(now);
+  receive('voice:dead', frame);
+  assert.deepEqual(sent, [['voice:mic', true], ['voice:dead', samples]]);
+  assert.equal(playback.length, 1);
+
+  voice.setCapturePaused(true);
+  assert.equal(playback[0].stopped, true);
+  receive('voice:dead', frame);
+  assert.equal(playback.length, 1);
 });

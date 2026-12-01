@@ -366,6 +366,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(before[0], before[1]);
     const late = await track(player('late').consumeSeatReservation(reserve));
     await until(() => playerState(late)?.caught);
+    assert.equal(playerState(late).capture, undefined);
     const [hostSpawn, guestSpawn] = [playerState(host).toJSON(), playerState(guest).toJSON()];
     assert.notEqual(spawnKey(hostSpawn), spawnKey(guestSpawn));
     for (const spawnPoint of [hostSpawn, guestSpawn]) {
@@ -481,6 +482,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.ok(distanceFrom(wallOrigin, wallStop) <= wall.distance + 0.025);
     assert.ok(!maze.canOccupy(wallStop.x + wall.dx * 0.2, wallStop.z + wall.dz * 0.2, radius));
     assert.equal(playerState(host, guest).stepMode, stepModes.idle);
+    assert.ok(playerState(host, guest).stamina > 0);
     sendInput(guest, { forward: 1, strafe: 1, yaw: wall.yaw });
     await until(() => {
       const slidingGuest = playerState(host, guest);
@@ -500,8 +502,9 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await expectChaseMusic(host);
     assert.equal(host.state.mimic.revealed, true);
     assert.equal(guest.state.mimic.revealed, true);
-    server.send({ roomId: host.roomId, sessionId: host.sessionId, mimicState: 'searching' });
+    server.send({ roomId: host.roomId, sessionId: host.sessionId, chaseFrom, mimicState: 'searching' });
     await expectChaseMusic(null);
+    await until(() => [host, guest].every(viewer => viewer.state.mimic.stepMode === stepModes.walk));
     assert.equal(host.state.mimic.revealed, true);
     assert.equal(guest.state.mimic.revealed, true);
     server.send({ roomId: host.roomId, sessionId: guest.sessionId });
@@ -514,6 +517,8 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(other.state.mimic.revealed, false);
     assert.equal(hasChaseMusic(other), false);
     assert.equal(playerState(other).stepMode, stepModes.idle);
+    sendInput(host, { yaw: 0.8, pitch: 0.3 });
+    await until(() => Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
     server.send({ roomId: host.roomId, capture: true });
     await until(() => playerState(host).caught && playerState(guest, host).caught);
     assert.equal(hasChaseMusic(host), false);
@@ -524,7 +529,19 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(playerState(other).caught, false);
     assert.equal(other.state.phase, 'started');
     assert.deepEqual(positionOf(playerState(other)), otherSpawn);
-    const caughtPosition = positionOf(playerState(host));
+    const caught = playerState(host);
+    const caughtPosition = positionOf(caught);
+    const capture = caught.capture.toJSON();
+    assert.equal(capture.round, host.state.round);
+    assert.equal(capture.playerX, caught.x);
+    assert.equal(capture.playerZ, caught.z);
+    assert.equal(capture.playerYaw, caught.yaw);
+    assert.equal(capture.playerPitch, caught.pitch);
+    assert.ok(Number.isFinite(capture.mimicYaw) && Number.isFinite(capture.mimicPitch));
+    const capturedMimicPosition = { x: capture.mimicX, z: capture.mimicZ };
+    assert.deepEqual(capturedMimicPosition, caughtPosition);
+    assert.deepEqual(playerState(guest, host).capture.toJSON(), capture);
+    assert.equal(playerState(guest).capture, undefined);
     sendInput(host, { forward: 1, yaw: hostSpawn.yaw });
     host.send('chat', { message: 'This player has already been caught.' });
     await delay(150);
@@ -532,6 +549,11 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(sameRoomChat.length, 0);
     assert.equal(spectatorChat.at(-1).username, 'host');
     assert.deepEqual(otherChat, []);
+    const survivorPosition = positionOf(playerState(guest));
+    sendInput(guest, { forward: 1, yaw: wall.yaw + Math.PI });
+    await until(() => distanceFrom(playerState(guest), survivorPosition) > 0.1
+      && distanceFrom(guest.state.mimic, capturedMimicPosition) > 0.1);
+    assert.deepEqual(playerState(guest, host).capture.toJSON(), capture);
     assert.equal(await hostMembership.request(), true);
     await host.leave();
     await until(() => !guest.state.players.has(host.sessionId));
@@ -539,9 +561,6 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(await guestMembership.request(), true);
     assert.equal(guest.state.phase, 'started');
     assert.ok(guest.state.mimic);
-    const survivorPosition = positionOf(playerState(guest));
-    sendInput(guest, { forward: 1, yaw: wall.yaw + Math.PI });
-    await until(() => distanceFrom(playerState(guest), survivorPosition) > 0.1);
     const hostRematch = await track(player('host').create('game'));
     assert.notEqual(hostRematch.roomId, host.roomId);
     assert.equal(await hostMembership.request(), true);
@@ -742,8 +761,14 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => manualGuest.state.restartMode === 'manual');
     manual.send('lobby:start');
     await until(() => manualGuest.state.phase === 'started');
+    server.send({ roomId: manual.roomId, sessionId: manualGuest.sessionId });
+    await until(() => hasChaseMusic(manualGuest));
+    server.send({ roomId: manual.roomId, capture: true });
+    await until(() => playerState(manualGuest).caught);
+    assert.equal(playerState(manualGuest).capture.round, 1);
     server.send({ roomId: manual.roomId, finishRound: true });
     await until(() => manualGuest.state.phase === 'round-over');
+    assert.equal(playerState(manualGuest).capture.round, 1);
     manualGuest.send('round:restart');
     await delay(150);
     assert.equal(manualGuest.state.round, 1);
@@ -751,5 +776,6 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => manualGuest.state.hostId === manualGuest.sessionId);
     manualGuest.send('round:restart');
     await until(() => manualGuest.state.round === 2 && !playerState(manualGuest).caught);
+    assert.equal(playerState(manualGuest).capture, undefined);
   });
 });

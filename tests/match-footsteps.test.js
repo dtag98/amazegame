@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { createMatchFootsteps } from '../client/src/match-footsteps.js';
+import { createSuitLocomotion } from '../client/src/suit-locomotion.js';
 import { stepModes } from '../shared/maze/movement-audio.js';
 
 function audioParam(value = 0) {
@@ -85,6 +86,59 @@ function audioEnvironment(t, { decode, response } = {}) {
 function pose(x, z = 0) {
   return { player: { x: 0, z: 0 }, enemy: { x, z }, yaw: 0, pitch: 0, occluded: false };
 }
+
+test('the rendered support boot lands on the audio beat through starts, stops and sprint exhaustion', async t => {
+  const environment = audioEnvironment(t);
+  const { footsteps, sources } = environment;
+  await footsteps.unlock();
+  const { context } = environment;
+  const gait = createSuitLocomotion({ canOccupy: () => true, hasClearSegment: () => true });
+  const ankleHeight = 0.16;
+  const elapsed = 1 / 60;
+  let z = 0;
+  let previousBeat;
+  let previousPose;
+  let frameNumber = 0;
+  const periods = [
+    { mode: stepModes.walk, speed: 3.5, frames: 55, strikes: 2 },
+    { mode: stepModes.idle, speed: 0, frames: 9, strikes: 0 },
+    { mode: stepModes.fast, speed: 8, frames: 77, strikes: 5 },
+    { mode: stepModes.walk, speed: 3.5, frames: 65, strikes: 2 },
+    { mode: stepModes.idle, speed: 0, frames: 28, strikes: 0 },
+  ];
+  const onFloor = foot => Math.abs(foot.y - ankleHeight) < 1e-7 && Math.abs(foot.pitch) < 1e-7;
+
+  for (const { mode, speed, frames, strikes } of periods) {
+    const before = sources.length;
+    for (let frame = 0; frame < frames; frame++) {
+      const previousCount = sources.length;
+      context.currentTime = frameNumber++ * elapsed;
+      const stepBeat = footsteps.update('actor', elapsed, mode);
+      const dz = speed * elapsed;
+      z += dz;
+      const rendered = gait.update({ x: 0, z, yaw: 0, scaleXZ: 1, stepMode: mode, elapsed, dx: 0, dz, stepBeat });
+      assert.equal(sources.length - previousCount, stepBeat?.strike ? 1 : 0);
+
+      if (stepBeat?.strike) {
+        assert.equal(sources.at(-1).started[0], context.currentTime);
+        assert.equal(stepBeat.index, (previousBeat?.index ?? -1) + 1);
+        assert.ok(onFloor(rendered.feet[stepBeat.index % 2]));
+        if (previousBeat && previousPose) {
+          assert.ok(!onFloor(previousPose.feet[stepBeat.index % 2]), 'the visible boot touches down on the strike frame');
+        }
+      } else if (stepBeat && previousBeat && previousPose) {
+        for (const [index, foot] of rendered.feet.entries()) {
+          assert.ok(!onFloor(foot) || onFloor(previousPose.feet[index]), 'a moving boot cannot land between audible strikes');
+        }
+      }
+      if (mode !== stepModes.fast && rendered) assert.ok(rendered.feet.some(onFloor));
+      previousBeat = stepBeat;
+      previousPose = rendered;
+    }
+    assert.equal(sources.length - before, strikes);
+  }
+  assert.equal(previousPose, undefined);
+});
 
 async function readFootstepSamples() {
   const wav = await readFile(new URL('../client/public/audio/footsteps.wav', import.meta.url));
