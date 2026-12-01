@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createEnemy, enemySettings } from './enemy.js';
 import { createMaze } from './maze.js';
 import { createNavigation, distanceBetween } from './navigation.js';
-import { chooseSocial, createMotionHistory, createSocialAction, socialSettings } from './social.js';
+import { createMotionHistory, createSocialAction, socialSettings } from './social.js';
 
 const hall = ['###########', ...Array(9).fill('#.........#'), '###########'];
 const hallMaze = createMaze(hall);
@@ -102,31 +102,20 @@ test('directional tracking detects forward/backward, approach, and an orbit', ()
   assert.ok(orbit.detect(center).patterns.includes('circling'));
 });
 
-test('reactions are probabilistic and independent selections respect the distance bands', () => {
-  assert.deepEqual(chooseSocial(socialSettings, 2, ['strafing'], null, () => 0), {
-    name: 'a-d-spam', reason: 'Reacted to strafing',
-  });
-  assert.equal(chooseSocial(socialSettings, 2, ['strafing'], null, () => 0.99), null);
-  assert.equal(chooseSocial(socialSettings, 4, [], null, () => 0.5), null);
-  assert.ok(chooseSocial(socialSettings, 2, [], null, () => 0.5));
-  assert.equal(chooseSocial(socialSettings, 6, ['strafing'], null, () => 0), null);
-  assert.equal(chooseSocial(socialSettings, 0.9, [], null, () => 0.99).name, 'backing-away');
-});
-
-test('automatic mimicking can reciprocate recent player strafing', () => {
+test('trusted following can copy a fresh player strafe burst', () => {
   const player = hallMaze.cellCenter(4, 6);
   const enemy = createEnemy({ layout: hall, maze: hallMaze, player, random: () => 0 });
   Object.assign(enemy.position, hallMaze.cellCenter(4, 4));
   enemy.forceAction('observing');
+  enemy.automatic();
   enemy.update(0, [player]);
-  for (let i = 0; i < 7; i++) {
+  assert.equal(enemy.action, 'following');
+  for (let i = 0; i < 12 && enemy.action !== 'copying'; i++) {
     player.z += i % 2 ? -0.12 : 0.12;
     enemy.update(0.09, [player], Math.PI / 2);
   }
-  enemy.automatic();
-  enemy.update(0, [player], Math.PI / 2);
-  assert.equal(enemy.action, 'a-d-spam');
-  assert.equal(enemy.debugSnapshot(player).reason, 'Reacted to strafing');
+  assert.equal(enemy.action, 'copying');
+  assert.match(enemy.debugSnapshot(player).reason, /Copied the player/);
 });
 
 test('blocked social actions fall back without rerolling each frame in a narrow corridor', () => {
@@ -148,17 +137,4 @@ test('blocked social actions fall back without rerolling each frame in a narrow 
   assert.equal(calls, initialCalls);
   assert.deepEqual(enemy.position, position);
 
-  const actions = Object.fromEntries(Object.entries(socialSettings.actions).map(([name, action]) =>
-    [name, { ...action, weight: Number(name === 'circling') }]));
-  const automatic = createEnemy({
-    layout: narrow, maze, player, random: () => 0,
-    settings: { ...enemySettings, social: { ...socialSettings, actions } },
-  });
-  Object.assign(automatic.position, position);
-  automatic.update(0, [player]);
-  assert.equal(automatic.action, 'staring');
-  assert.match(automatic.debugSnapshot(player).reason, /No safe circling/);
-  for (let i = 0; i < 20; i++) automatic.update(0.02, [player]);
-  assert.equal(automatic.action, 'staring');
-  assert.deepEqual(automatic.position, position);
 });

@@ -1,10 +1,9 @@
-import { keepsSeparation, sampleRange, selectAction } from './mimic-actions.js';
+import { keepsSeparation, sampleRange } from './mimic-actions.js';
 import { distanceBetween } from './navigation.js';
 
 export const socialSettings = Object.freeze({
   enabled: true,
-  range: 5, near: 3, personal: 1, personalHysteresis: 0.2,
-  midChance: 0.35, nearChance: 0.75, reactionChance: 0.4,
+  range: 5, personal: 1,
   history: 1.6, sampleInterval: 0.08, copyTime: 1,
   minMotion: 0.035, reversals: 2, approachDistance: 0.65,
   stopTime: 0.3, circleAngle: 0.75, circleRadiusVariation: 0.85,
@@ -13,25 +12,20 @@ export const socialSettings = Object.freeze({
   retreat: [0.9, 1.7], sprintRetreat: [2.8, 4.6], arc: [0.6, 1.25], angle: [0.13, 0.28],
   peekRange: 3, peekSteps: [0.6, 0.9, 1.2],
   actions: {
-    'w-s-spam': { weight: 10, duration: [0.9, 2] },
-    'a-d-spam': { weight: 10, duration: [0.9, 2] },
-    circling: { weight: 7, duration: [1, 2.2] },
-    spinning: { weight: 5, duration: [0.65, 1.1] },
-    nodding: { weight: 10, duration: [0.7, 1.4] },
-    'head-shaking': { weight: 10, duration: [0.7, 1.4] },
-    copying: { weight: 8, duration: [0.75, 1.5] },
-    'backing-away': { weight: 10, duration: [0.7, 1.4] },
-    'fake-departure': { weight: 6, duration: [1.3, 2.5] },
-    'startled-sprint': { weight: 5, duration: [0.6, 1] },
-    staring: { weight: 14, duration: [0.6, 1.6] },
-    peeking: { weight: 5, duration: [1.3, 2.5] },
+    'w-s-spam': { duration: [0.9, 2] },
+    'a-d-spam': { duration: [0.9, 2] },
+    circling: { duration: [1, 2.2] },
+    spinning: { duration: [0.65, 1.1] },
+    nodding: { duration: [0.7, 1.4] },
+    'head-shaking': { duration: [0.7, 1.4] },
+    copying: { duration: [0.75, 1.5] },
+    'backing-away': { duration: [0.7, 1.4] },
+    'fake-departure': { duration: [1.3, 2.5] },
+    'startled-sprint': { duration: [0.6, 1] },
+    staring: { duration: [0.6, 1.6] },
+    peeking: { duration: [1.3, 2.5] },
   },
 });
-
-const reactions = {
-  approaching: 'backing-away', strafing: 'a-d-spam', 'forward/backward': 'w-s-spam',
-  circling: 'circling', stopped: 'staring',
-};
 
 export function createMotionHistory(settings) {
   let time = 0;
@@ -96,17 +90,6 @@ export function createMotionHistory(settings) {
       return { patterns, copy: recent.some(moving) ? recent : [] };
     },
   };
-}
-
-export function chooseSocial(settings, distance, patterns, previous, random) {
-  if (distance > settings.range) return null;
-  if (distance < settings.personal) {
-    return { name: previous === 'backing-away' ? 'staring' : 'backing-away', reason: 'Player entered personal space' };
-  }
-  const signal = Object.keys(reactions).find(pattern => patterns.includes(pattern) && reactions[pattern] !== previous);
-  if (signal && random() < settings.reactionChance) return { name: reactions[signal], reason: `Reacted to ${signal}` };
-  if (random() >= (distance <= settings.near ? settings.nearChance : settings.midChance)) return null;
-  return { name: selectAction(settings.actions, previous, random), reason: 'Initiated a social interaction' };
 }
 
 export function createSocialAction({ name, maze, navigation, position, player, copy, settings, random }) {

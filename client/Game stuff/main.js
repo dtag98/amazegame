@@ -3,10 +3,12 @@ import { createExplorationSuit } from '../src/exploration-suit.js';
 import { createEnemy } from './enemy.js';
 import { layout } from './layout.js';
 import { createMaze, dimensions, movePlayer } from './maze.js';
+import { createMicrophone } from './microphone.js';
 import { createMinimap, debugSettings } from './minimap.js';
 import { createScene } from './scene.js';
 import { choosePlayerSpawn } from './spawn.js';
 import { createSprint } from './sprint.js';
+import { createVoiceClips, voiceClipSettings } from './voice-clips.js';
 import './style.css';
 
 const view = document.querySelector('#view');
@@ -14,6 +16,10 @@ const controls = document.querySelector('#controls');
 const startButton = document.querySelector('#start');
 const status = document.querySelector('#status');
 const staminaBar = document.querySelector('#stamina');
+const microphoneButton = document.querySelector('#microphone');
+const microphoneStatus = document.querySelector('#microphone-status');
+const voiceIndicator = document.querySelector('#voice-indicator');
+const repeatVoice = document.querySelector('#repeat-voice');
 
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
 const heldKeys = new Set();
@@ -29,7 +35,43 @@ function startPlaytest() {
   let enemy;
   let yaw;
   let pitch;
+  let voiceNotice = '';
+  let voiceNoticeTime = 0;
   const players = [];
+  const clips = createVoiceClips();
+  repeatVoice.checked = false;
+  repeatVoice.disabled = typeof MediaRecorder !== 'function';
+  repeatVoice.addEventListener('change', () => {
+    if (!repeatVoice.checked) clips.clear();
+  });
+  const microphone = createMicrophone(state => {
+    if (state !== 'ready' && state !== 'requesting') clips.clear();
+    microphoneButton.textContent = state === 'ready' ? 'Disable microphone' : 'Enable microphone';
+    microphoneButton.disabled = state === 'requesting';
+    microphoneStatus.textContent = {
+      requesting: 'Waiting for microphone permission…',
+      ready: 'Hold V during play to let the mimic hear you. Press B to test a saved clip.',
+      denied: 'Microphone permission was denied.',
+      unavailable: 'Microphone unavailable.',
+    }[state] ?? '';
+  });
+  microphoneButton.addEventListener('click', () => {
+    if (microphone.active) microphone.disable();
+    else void microphone.enable();
+  });
+  window.addEventListener('pagehide', () => {
+    repeatVoice.checked = false;
+    clips.clear();
+    microphone.disable();
+  });
+
+  function clearInput() {
+    heldKeys.clear();
+    voiceNoticeTime = 0;
+    clips.pause();
+    microphone.listen(false);
+    voiceIndicator.hidden = true;
+  }
 
   function resetSpawns() {
     spawn = choosePlayerSpawn(layout, maze, dimensions.playerRadius, Math.random, spawn);
@@ -39,7 +81,7 @@ function startPlaytest() {
     pitch = 0;
     sprint = createSprint();
     enemy = createEnemy({ layout, maze, player: position });
-    heldKeys.clear();
+    clearInput();
   }
 
   resetSpawns();
@@ -50,13 +92,35 @@ function startPlaytest() {
   camera.rotation.order = 'YXZ';
   const scene = createScene(maze, dimensions.wallHeight, camera);
   const { root: enemyModel, helmet: enemyHelmet } = createExplorationSuit({ height: 1.7 });
+  enemyHelmet.rotation.order = 'YXZ';
   scene.add(enemyModel);
-  const minimap = createMinimap(maze, debugSettings, { getEnemy: () => enemy, reset: resetSpawns });
+  const minimap = createMinimap(maze, debugSettings, {
+    getEnemy: () => enemy,
+    reset: resetSpawns,
+    voice: { count: () => clips.count, playLatest: () => clips.playLatest(microphone.context) },
+  });
   minimap?.setPlaying(false);
   const canvas = renderer.domElement;
   view.append(canvas);
 
   const isPlaying = () => document.pointerLockElement === canvas;
+
+  const voicePose = () => ({
+    player: position, enemy: enemy.position, yaw, pitch,
+    occluded: !maze.hasClearSegment(position, enemy.position),
+  });
+
+  async function previewVoice() {
+    if (microphone.listening) return;
+    const result = enemy ? await clips.playLatest(microphone.context, voicePose()) : 'failed';
+    if (!isPlaying() || microphone.listening || result === 'cancelled') return;
+    if (result === 'empty' || result === 'failed') {
+      voiceNotice = result === 'empty' ? 'No saved voice clip. Hold V to record one.' : 'Spatial clip playback failed.';
+      voiceNoticeTime = 2.5;
+    } else {
+      voiceNoticeTime = 0;
+    }
+  }
 
   function resize() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -79,7 +143,7 @@ function startPlaytest() {
   });
   document.addEventListener('pointerlockerror', showLockError);
   document.addEventListener('pointerlockchange', () => {
-    heldKeys.clear();
+    clearInput();
     controls.hidden = isPlaying();
     minimap?.setPlaying(isPlaying());
     if (!isPlaying()) {
@@ -93,13 +157,35 @@ function startPlaytest() {
     pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch - event.movementY * mouseSensitivity));
   });
   window.addEventListener('keydown', event => {
-    if (!isPlaying() || !movementKeys.has(event.code)) return;
+    if (!isPlaying()) return;
+    if (event.code === 'KeyB') {
+      event.preventDefault();
+      if (!event.repeat) void previewVoice();
+      return;
+    }
+    if (event.code === 'KeyV') {
+      event.preventDefault();
+      if (!event.repeat) {
+        voiceNoticeTime = 0;
+        microphone.listen(true);
+        if (repeatVoice.checked && microphone.listening) clips.begin(microphone.stream);
+      }
+      return;
+    }
+    if (!movementKeys.has(event.code)) return;
     event.preventDefault();
     heldKeys.add(event.code);
   });
-  window.addEventListener('keyup', event => heldKeys.delete(event.code));
-  window.addEventListener('blur', () => heldKeys.clear());
-  document.addEventListener('visibilitychange', () => heldKeys.clear());
+  window.addEventListener('keyup', event => {
+    heldKeys.delete(event.code);
+    if (event.code === 'KeyV') {
+      clips.finish();
+      microphone.listen(false);
+      voiceIndicator.hidden = true;
+    }
+  });
+  window.addEventListener('blur', clearInput);
+  document.addEventListener('visibilitychange', clearInput);
   window.addEventListener('resize', resize);
   resize();
 
@@ -123,18 +209,36 @@ function startPlaytest() {
     const stamina = sprint.fraction;
     staminaBar.value = stamina;
     staminaBar.hidden = !playing || stamina >= 1;
+    const voice = microphone.update(elapsed);
+    if (playing) clips.sample(elapsed, voice.loud);
 
     enemyModel.visible = Boolean(enemy);
     if (enemy) {
-      if (playing) enemy.update(elapsed, players, yaw);
+      if (playing) enemy.update(elapsed, players, yaw, voice.detected ? position : null);
       enemyModel.position.x = enemy.position.x;
       enemyModel.position.z = enemy.position.z;
       enemyModel.rotation.y = enemy.yaw;
       enemyHelmet.rotation.x = enemy.pitch;
+      enemyHelmet.rotation.y = enemy.headYaw;
       const revealed = enemy.state === 'chasing' || enemy.state === 'searching';
       enemyHelmet.rotation.z = revealed ? revealedHeadTilt : 0;
       minimap?.update(position, enemy, playing, now);
     }
+
+    const disguised = enemy?.state === 'cautious' || enemy?.state === 'trusted';
+    const distance = enemy ? Math.hypot(enemy.position.x - position.x, enemy.position.z - position.z) : Infinity;
+    const pose = playing && repeatVoice.checked && !microphone.listening && enemy &&
+      (disguised || clips.spatialPreview) ? voicePose() : null;
+    clips.update(elapsed, microphone.context, pose, disguised && distance <= voiceClipSettings.range);
+    voiceNoticeTime = Math.max(0, voiceNoticeTime - elapsed);
+    let voiceLabel = '';
+    if (microphone.listening) voiceLabel = voice.loud ? 'Voice detected' : 'Mic listening';
+    else if (clips.spatialPreview) {
+      voiceLabel = distance >= voiceClipSettings.spatialRange ?
+        `Spatial test: move within ${voiceClipSettings.spatialRange} m of the mimic.` : 'Spatial voice test';
+    } else if (voiceNoticeTime > 0) voiceLabel = voiceNotice;
+    voiceIndicator.hidden = !playing || !voiceLabel;
+    if (voiceLabel && voiceIndicator.textContent !== voiceLabel) voiceIndicator.textContent = voiceLabel;
 
     camera.position.set(position.x, dimensions.eyeHeight, position.z);
     camera.rotation.set(pitch, yaw, 0);
