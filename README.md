@@ -15,6 +15,10 @@ The first authentication service startup generates an RSA key pair in the Compos
 
 ## Deploy to Render
 
+If registration returns `403 Forbidden`, check the public game service's `PUBLIC_ORIGIN` in Render. It must match the browser's exact origin. For a service at `https://amazegame-1.onrender.com/`, set it to `https://amazegame-1.onrender.com`. The game service falls back to Render's `RENDER_EXTERNAL_URL` when `PUBLIC_ORIGIN` is unset. If the auth service enforces its own origin check, set its `PUBLIC_ORIGIN` to the same value.
+
+Run `node scripts/check-signup.mjs http://localhost:8080` against a test deployment to check signup, login, the password length limits, and origin and CSRF rejection. This creates two disposable test accounts.
+
 The deployed game is at [amazegame.onrender.com](https://amazegame.onrender.com/). Render redirects public HTTP requests on port 80 to HTTPS on port 443, preserving the original path and query string. Docker Compose serves local development over HTTP on port 8080.
 
 Run the live redirect checks from the repository root with Node.js 20 or later:

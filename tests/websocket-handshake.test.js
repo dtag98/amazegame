@@ -48,8 +48,9 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
   await writeFile(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }));
 
   const origin = 'http://localhost:8080';
-  const env = { ...process.env, PORT: '0', PUBLIC_ORIGIN: origin, JWT_PUBLIC_KEY: publicKeyPath };
+  const env = { ...process.env, PORT: '0', RENDER_EXTERNAL_URL: `${origin}/`, JWT_PUBLIC_KEY: publicKeyPath };
   delete env.JWT_SECRET;
+  delete env.PUBLIC_ORIGIN;
   const launcher = join(keyDirectory, 'start.mjs');
   const readyFile = join(keyDirectory, 'port.txt');
   await writeFile(launcher, `

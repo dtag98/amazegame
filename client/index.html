@@ -13,7 +13,8 @@
           <h2>Create account</h2>
           <label>Username <input name="username" autocomplete="username" required minlength="3" maxlength="24"></label>
           <label>Email <input name="email" type="email" autocomplete="email" required></label>
-          <label>Password (10+ characters) <input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="72"></label>
+          <label>Password <input name="password" type="password" autocomplete="new-password" required minlength="10" aria-describedby="signup-password-hint"></label>
+          <small id="signup-password-hint">Use at least 10 characters and up to 72 UTF-8 bytes. Some characters use more than one byte.</small>
           <button>Create account</button>
         </form>
         <form id="login">

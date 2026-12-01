@@ -9,7 +9,9 @@ import { Schema, MapSchema, defineTypes } from '@colyseus/schema';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 
 const app = express();
-const origin = process.env.PUBLIC_ORIGIN ?? 'http://localhost';
+const publicUrl = new URL(process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || 'http://localhost');
+if (!['http:', 'https:'].includes(publicUrl.protocol)) throw new Error('The public URL must use HTTP or HTTPS.');
+const origin = publicUrl.origin;
 const jwtSecret = process.env.JWT_SECRET;
 const jwtAlgorithm = jwtSecret ? 'HS256' : 'RS256';
 const publicKeyPath = process.env.JWT_PUBLIC_KEY;

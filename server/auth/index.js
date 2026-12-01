@@ -10,7 +10,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createLoginThrottle, createPasswordWorkQueue, PasswordWorkTimeoutError } from './password-work.js';
 
 const app = express();
-const origin = process.env.PUBLIC_ORIGIN ?? 'http://localhost';
+const publicUrl = new URL(process.env.PUBLIC_ORIGIN || 'http://localhost');
+if (!['http:', 'https:'].includes(publicUrl.protocol)) throw new Error('The public URL must use HTTP or HTTPS.');
+const origin = publicUrl.origin;
 const secure = process.env.COOKIE_SECURE === 'true';
 const cookieOptions = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
@@ -54,8 +56,15 @@ function retryLater(res, status = 503, retryAfter = 1) {
 }
 function validateCredentials(req, res, next) {
   const { username, email, password } = req.body ?? {};
-  if (!validFields(req.body) || typeof username !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(username) || typeof password !== 'string' || password.length < 10 || password.length > 72) return res.status(400).json({ error: 'Invalid credentials format' });
-  if (req.path === '/register' && (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return res.status(400).json({ error: 'Invalid credentials format' });
+  if (!validFields(req.body) || typeof username !== 'string' || !/^[A-Za-z0-9_]{3,24}$/.test(username) || typeof password !== 'string') return res.status(400).json({ error: 'Invalid credentials format' });
+  if (req.path === '/register') {
+    if (password.length < 10 || Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(400).json({ error: 'Use at least 10 characters and no more than 72 UTF-8 bytes for your password.' });
+    }
+    if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Invalid credentials format' });
+  } else if (password.length < 10 || password.length > 72) {
+    return res.status(400).json({ error: 'Invalid credentials format' });
+  }
   next();
 }
 app.post('/register', stateGuard, validateCredentials, async (req, res) => {
