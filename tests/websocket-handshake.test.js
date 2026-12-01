@@ -380,7 +380,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     other.send('lobby:start');
     await until(() => other.state.phase === 'started' && host.state.mimic && guest.state.mimic);
     const otherSpawn = positionOf(playerState(other));
-    const mimicFields = ['x', 'z', 'yaw', 'headYaw', 'lookPitch', 'revealed', 'stepMode'];
+    const mimicFields = ['x', 'z', 'yaw', 'lookPitch', 'revealed', 'stepMode'];
     await until(() => mimicFields.every(field => host.state.mimic[field] === guest.state.mimic[field]));
     const mimicOrigin = positionOf(host.state.mimic);
     await until(() => distanceFrom(host.state.mimic, mimicOrigin) > 0.1
@@ -646,6 +646,15 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     const hostClips = watchVoice(devHost);
     const guestClips = watchVoice(devGuest);
     const outsideClips = watchVoice(refreshed);
+    const voiceSpectator = await track(player('voice_spectator').joinById(devHost.roomId));
+    await until(() => playerState(voiceSpectator)?.caught);
+    const spectatorClips = watchVoice(voiceSpectator);
+    const watchedFrames = [];
+    voiceSpectator.onMessage('voice:live', frame => watchedFrames.push(readLiveFrame(frame)));
+    let watchReply;
+    voiceSpectator.onMessage('voice:watched', reply => { watchReply = reply; });
+    voiceSpectator.send('voice:watch', { target: devGuest.sessionId, request: 1 });
+    await until(() => watchReply?.target === devGuest.sessionId);
     const live = [];
     const liveOutside = [];
     const liveEcho = [];
@@ -665,15 +674,18 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     devHost.send('dev:command', { command: 'freeze' });
     await until(() => diagnostics.stats.frozen);
     server.send({ roomId: devHost.roomId, sessionId: devHost.sessionId, playVoice: true });
-    await until(() => hostClips.length === 1 && guestClips.length === 1);
+    await until(() => hostClips.length === 1 && guestClips.length === 1 && spectatorClips.length === 1);
     assert.deepEqual(hostClips[0], audio);
     assert.deepEqual(guestClips[0], audio);
+    assert.deepEqual(spectatorClips[0], audio);
     assert.deepEqual(outsideClips, []);
 
     const speech = new Uint8Array(liveFrameBytes).fill(160);
     devHost.sendBytes('voice:live', speech);
     await until(() => live.length === 1);
     assert.deepEqual(live[0], { id: devHost.sessionId, samples: speech });
+    await until(() => watchedFrames.length === 1);
+    assert.deepEqual(watchedFrames[0], live[0]);
     assert.deepEqual(liveEcho, []);
     assert.deepEqual(liveOutside, []);
 
@@ -685,10 +697,16 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     devHost.send('dev:command', { command: 'replay' });
     await until(() => guestClips.length === 2 && replayStatuses.length === 2);
     assert.deepEqual(guestClips[1], audio);
+    await until(() => spectatorClips.length === 2);
+    voiceSpectator.send('voice:watch', { target: devHost.sessionId, request: 2 });
+    await until(() => watchReply?.request === 2 && watchReply.target === devHost.sessionId);
+    devHost.sendBytes('voice:live', speech);
+    await until(() => live.length === 2);
+    assert.equal(watchedFrames.length, 1);
     devHost.send('voice:mic', false);
     devHost.sendBytes('voice:live', speech);
     await delay(100);
-    assert.equal(live.length, 1);
+    assert.equal(live.length, 2);
 
     server.send({ roomId: host.roomId, finishRound: true });
     await until(() => late.state.phase === 'round-over');

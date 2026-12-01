@@ -220,7 +220,7 @@ test('gesture speed is sampled once and keyboard changes remain normalized', () 
   }
 });
 
-test('the mimic strafes at its sampled speed while the helmet looks independently', () => {
+test('the mimic strafes at its sampled speed while its body faces its gaze', () => {
   const player = hallMaze.cellCenter(4, 6);
   const enemy = createEnemy({ layout: hall, maze: hallMaze, player, random: () => 0.4, gazeRandom: () => 0 });
   Object.assign(enemy.position, hallMaze.cellCenter(4, 4));
@@ -236,7 +236,8 @@ test('the mimic strafes at its sampled speed while the helmet looks independentl
       movingFrames++;
       maxSpeed = Math.max(debug.speed, maxSpeed);
       assert.ok(debug.speed <= enemySettings.walkSpeed * 0.99 + 1e-6);
-      independent ||= Math.abs(Math.sin(debug.moveHeading - debug.lookHeading)) > 0.3 && Math.abs(enemy.headYaw) > 0.01;
+      independent ||= Math.abs(Math.sin(debug.moveHeading - enemy.facingYaw)) > 0.3;
+      assert.equal(debug.lookHeading, enemy.facingYaw);
     }
   }
   near(maxSpeed, enemySettings.walkSpeed * 0.99);

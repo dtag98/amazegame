@@ -20,7 +20,7 @@ test('push-to-talk detects a sustained onset once and rearms after quiet and coo
   assert.equal(detector.update(0.06, true, 0.05), true);
 });
 
-test('a voice makes the disguised mimic turn its helmet without changing its action', () => {
+test('a voice turns the disguised mimic’s body without changing its action', () => {
   const layout = ['###########', ...Array(9).fill('#.........#'), '###########'];
   const maze = createMaze(layout);
   const player = maze.cellCenter(4, 6);
@@ -33,11 +33,12 @@ test('a voice makes the disguised mimic turn its helmet without changing its act
   const voice = maze.cellCenter(8, 7);
   assert.equal(enemy.update(0.1, [player], 0, null, voice), true);
   assert.deepEqual(enemy.debugSnapshot(player).lastHeard, voice);
-  assert.notEqual(enemy.headYaw, 0);
+  assert.notEqual(enemy.facingYaw, enemy.yaw);
+  assert.equal(enemy.debugSnapshot(player).lookHeading, enemy.facingYaw);
   assert.equal(enemy.state, 'trusted');
   assert.equal(enemy.action, 'observing');
   for (let frame = 0; frame < 25; frame++) enemy.update(0.05, [player]);
-  assert.equal(enemy.headYaw, 0);
+  assert.ok(Math.abs(enemy.facingYaw - enemy.yaw) < 1e-6);
 });
 
 test('search redirects to an audible corner without extending its timer or reacting to farther voices', () => {

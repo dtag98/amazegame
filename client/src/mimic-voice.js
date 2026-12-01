@@ -60,13 +60,14 @@ export function createMultiplayerVoice(room, button, status) {
     },
   });
 
-  function unlock() {
-    if (disposed || !globalThis.AudioContext) return;
+  async function unlock() {
+    if (disposed || !globalThis.AudioContext) return false;
     try {
       context ??= new AudioContext();
-      if (context.state === 'suspended') void context.resume().catch(() => {});
+      if (context.state === 'suspended') await context.resume();
+      return context.state === 'running';
     } catch {
-      // The maze remains playable without audio.
+      return false;
     }
   }
 
@@ -160,8 +161,22 @@ export function createMultiplayerVoice(room, button, status) {
   button.setAttribute('aria-pressed', 'false');
   status.textContent = micNotice;
 
+  function setPlaybackPose(nextPose, listenerPose, lookupSpeaker) {
+    livePlayback.update(listenerPose, lookupSpeaker);
+    pose = nextPose;
+    if (!pose || document.hidden) stopPlayback();
+    else playback?.move(pose);
+  }
+
   return {
     unlock,
+    setPlaybackPose,
+    resetPlayback() {
+      pose = undefined;
+      receiver.clear();
+      stopPlayback();
+      livePlayback.update(undefined);
+    },
     toggle,
     turnOff,
     get count() { return clips.count; },
@@ -169,10 +184,7 @@ export function createMultiplayerVoice(room, button, status) {
     setPlaying,
     update(elapsed, playing, nextPose, listenerPose, lookupSpeaker) {
       setPlaying(playing);
-      livePlayback.update(listenerPose, lookupSpeaker);
-      pose = nextPose;
-      if (!pose || document.hidden) stopPlayback();
-      else playback?.move(pose);
+      setPlaybackPose(nextPose, listenerPose, lookupSpeaker);
       const { detected, loud } = mic.update(elapsed);
       if (loud) sendSpeechUntil = performance.now() + 180;
       if (detected) {

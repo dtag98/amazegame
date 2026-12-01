@@ -229,10 +229,8 @@ function startPlaytest() {
       }
       enemyModel.setPose({
         ...enemy.position,
-        yaw: enemy.yaw,
+        yaw: enemy.facingYaw,
         pitch: enemy.lookPitch,
-        headYaw: enemy.headYaw,
-        revealed: enemy.state === 'chasing' || enemy.state === 'searching',
       });
       minimap?.update(position, enemy, isPlaying(), now);
     } else {

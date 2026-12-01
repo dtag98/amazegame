@@ -200,15 +200,14 @@ class Mimic extends Schema {
   updateFrom(enemy, stepMode = stepModes.idle) {
     this.x = enemy.position.x;
     this.z = enemy.position.z;
-    this.yaw = enemy.yaw;
-    this.headYaw = enemy.headYaw;
+    this.yaw = enemy.facingYaw;
     this.lookPitch = enemy.lookPitch;
     this.revealed = enemy.state === 'chasing' || enemy.state === 'searching';
     this.stepMode = stepMode;
   }
 }
 defineTypes(Mimic, {
-  x: 'number', z: 'number', yaw: 'number', headYaw: 'number', lookPitch: 'number', revealed: 'boolean', stepMode: 'uint8',
+  x: 'number', z: 'number', yaw: 'number', lookPitch: 'number', revealed: 'boolean', stepMode: 'uint8',
 });
 class GameState extends Schema {
   constructor(capacity, dev) {

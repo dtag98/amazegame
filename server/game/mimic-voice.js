@@ -7,6 +7,7 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 export function installMimicVoice(room) {
   const speakers = new Map();
+  const watchers = new Map();
   let nextPlay = 0;
   let lastPlayed;
   let nextManualReplay = 0;
@@ -19,18 +20,42 @@ export function installMimicVoice(room) {
   }
 
   function broadcastClip(clip, listeners) {
+    const audience = withSpectators(listeners);
     sendVoiceClip(clip.bytes, chunk => {
-      for (const listener of listeners) listener.sendBytes('voice:play', chunk);
+      for (const listener of audience) listener.sendBytes('voice:play', chunk);
     });
   }
 
+  function withSpectators(listeners) {
+    if (!watchers.size) return listeners;
+    const eligible = new Set(listeners.map(listener => listener.sessionId));
+    return [...listeners, ...room.clients.filter(client => eligible.has(watchers.get(client.sessionId)))];
+  }
+
+  function clearWatch(id) {
+    watchers.delete(id);
+    for (const [watcher, target] of watchers) if (target === id) watchers.delete(watcher);
+  }
+
   function clear(id) {
+    clearWatch(id);
     speakers.delete(id);
     if (!speakers.size) {
       nextPlay = 0;
       lastPlayed = undefined;
     }
   }
+
+  room.onMessage('voice:watch', (client, data) => {
+    if (!Number.isSafeInteger(data?.request)) return;
+    const id = client.sessionId;
+    watchers.delete(id);
+    const local = room.state.players.get(id);
+    const target = room.state.phase === 'started' && local?.caught &&
+      typeof data.target === 'string' && room.matchPlayers.has(data.target) ? data.target : null;
+    if (target) watchers.set(id, target);
+    client.send('voice:watched', { request: data.request, target });
+  });
 
   room.onMessage('voice:mic', (client, enabled) => {
     if (typeof enabled !== 'boolean' || !room.matchPlayers.has(client.sessionId)) return;
@@ -80,7 +105,7 @@ export function installMimicVoice(room) {
     const listeners = nearby(player, client.sessionId);
     if (!listeners.length) return;
     const frame = labelLiveFrame(client.sessionId, samples);
-    for (const listener of listeners) {
+    for (const listener of withSpectators(listeners)) {
       if ((listener.ref?.bufferedAmount ?? 0) <= 4096) listener.sendBytes('voice:live', frame);
     }
   });
@@ -88,6 +113,7 @@ export function installMimicVoice(room) {
   return {
     clear,
     retire(id) {
+      clearWatch(id);
       const speaker = speakers.get(id);
       if (!speaker) return;
       speaker.enabled = false;

@@ -4,7 +4,6 @@ import { availableWallClearance, suitFootprint } from '../src/maze-presentation.
 import { dimensions } from './maze.js';
 import { createScene } from './scene.js';
 
-const revealedHeadTilt = Math.PI / 24;
 
 function disposeScene(scene) {
   const geometries = new Set();
@@ -78,7 +77,7 @@ export function createMazeView(host, maze) {
         setPose(pose) {
           suit.root.visible = Boolean(pose);
           if (!pose) return;
-          const { x, z, yaw, pitch = 0, headYaw = 0, revealed = false } = pose;
+          const { x, z, yaw, pitch = 0 } = pose;
           if (fitWalls && (x !== suit.root.position.x || z !== suit.root.position.z)) {
             const scale = availableWallClearance(maze, x, z, fittedSuitRadius) / fittedSuitRadius;
             suit.root.scale.x = scale;
@@ -86,7 +85,7 @@ export function createMazeView(host, maze) {
           }
           suit.root.position.set(x, 0, z);
           suit.root.rotation.y = yaw;
-          suit.helmet.rotation.set(pitch, headYaw, revealed ? revealedHeadTilt : 0);
+          suit.helmet.rotation.set(pitch, 0, 0);
         },
         dispose() {
           suits.delete(actor);
