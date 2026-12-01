@@ -77,8 +77,9 @@ function createControls(getEnemy, onReset, voice) {
   };
 }
 
-export function createMinimap(maze, settings = debugSettings, commands) {
+export function createMinimap(maze, settings = debugSettings, commands, parent) {
   if (!settings.minimapEnabled) return null;
+  parent ??= document.body;
 
   const panel = document.createElement('aside');
   panel.className = 'developer-minimap';
@@ -131,7 +132,7 @@ export function createMinimap(maze, settings = debugSettings, commands) {
   map.append(background, overlay, lastKnownDot, enemyDot, playerDot);
   panel.append(map, state, stats);
   if (controls) panel.append(controls.element);
-  document.body.append(panel);
+  parent.append(panel);
 
   let refreshAt = 0;
 
@@ -169,6 +170,7 @@ export function createMinimap(maze, settings = debugSettings, commands) {
   const heading = angle => Number.isFinite(angle) ? `${Math.round((angle * 180 / Math.PI % 360 + 360) % 360) % 360}°` : '—';
 
   return {
+    dispose() { panel.remove(); },
     setPlaying(playing) {
       if (controls) controls.element.hidden = playing;
       panel.classList.toggle('minimap-interactive', !playing);

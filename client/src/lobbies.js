@@ -15,6 +15,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   const empty = find('lobby-empty');
   const list = find('lobby-list');
   const create = find('create-lobby');
+  const createDev = find('create-dev-lobby');
   const waiting = find('waiting-lobby');
   const waitingTitle = find('waiting-title');
   const start = find('start-lobby');
@@ -39,6 +40,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   function showBrowser() {
     waiting.hidden = true;
     create.disabled = busy;
+    if (createDev) createDev.disabled = busy;
     browser.hidden = false;
     title.focus();
     refresh();
@@ -69,7 +71,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
         rows.set(lobby.id, row);
       }
       const full = lobby.count >= lobby.capacity;
-      setText(row.name, lobby.name);
+      setText(row.name, lobby.dev ? `[Dev] ${lobby.name}` : lobby.name);
       setText(row.host, `Host: ${lobby.host}`);
       setText(row.occupancy, `${lobby.count}/${lobby.capacity}`);
       setText(row.join, full ? 'Full' : 'Join');
@@ -95,7 +97,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     const opening = waiting.hidden;
     browser.hidden = true;
     waiting.hidden = false;
-    setText(waitingTitle, state.lobbyName);
+    setText(waitingTitle, state.dev ? `[Dev] ${state.lobbyName}` : state.lobbyName);
     setText(find('waiting-count'), `${state.players.size}/${state.capacity}`);
     const isHost = state.hostId === active.sessionId;
     start.hidden = !isHost;
@@ -127,6 +129,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     returnedMessage = undefined;
     busy = true;
     create.disabled = true;
+    if (createDev) createDev.disabled = true;
     const version = epoch;
     status.textContent = '';
     try {
@@ -156,6 +159,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
       if (version === epoch) {
         busy = false;
         create.disabled = !directory || Boolean(room || leaving);
+        if (createDev) createDev.disabled = create.disabled;
       }
     }
   }
@@ -169,6 +173,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   function beginExit(active, message = defaultLeaveMessage) {
     leaving = { room: active, message, controller: new AbortController(), verifyMembership: false };
     create.disabled = leave.disabled = true;
+    if (createDev) createDev.disabled = true;
     browser.hidden = waiting.hidden = true;
     status.textContent = message;
     return leaving;
@@ -244,6 +249,13 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     }
 
     directory = joined;
+    if (createDev) {
+      createDev.hidden = true;
+      joined.onMessage('dev:capabilities', allowed => {
+        if (directory === joined) createDev.hidden = allowed !== true;
+      });
+      joined.send('dev:capabilities');
+    }
     joined.onMessage('lobbies', lobbies => { if (directory === joined) renderDirectory(lobbies); });
     joined.onLeave(() => {
       if (directory !== joined) return;
@@ -327,6 +339,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   }
 
   create.addEventListener('click', () => enter(() => client.create('game')));
+  createDev?.addEventListener('click', () => enter(() => client.create('game', { dev: true })));
   start.addEventListener('click', () => {
     if (!room || leaving || start.disabled) return;
     start.disabled = true;

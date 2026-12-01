@@ -34,6 +34,8 @@ const gameSession = createGameSession({
       host: document.querySelector('#scene'),
       enterButton: document.querySelector('#enter-maze'),
       staminaBar: document.querySelector('#maze-stamina'),
+      micButton: document.querySelector('#maze-mic'),
+      micStatus: document.querySelector('#maze-mic-status'),
       room,
       sendInput: gameSession.sendInput,
       onCaught: () => lobbyFlow.leaveMatch(room, 'You were caught.'),

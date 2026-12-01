@@ -34,6 +34,7 @@
         <header class="lobby-heading">
           <div class="lobby-title"><h2 id="lobby-browser-title" tabindex="-1">Waiting Lobbies</h2><span id="lobby-count" class="lobby-count" aria-live="polite"></span></div>
           <button id="create-lobby" type="button">Create Lobby</button>
+          <button id="create-dev-lobby" type="button" hidden>Create Dev Lobby</button>
         </header>
         <p id="lobby-empty">Loading lobbies…</p>
         <ul id="lobby-list" aria-label="Waiting lobbies"></ul>
@@ -52,12 +53,14 @@
       <section id="play" hidden>
         <div class="maze-controls">
           <button id="enter-maze" type="button">Enter Maze</button>
+          <button id="maze-mic" type="button" aria-pressed="false" aria-describedby="maze-mic-status">Turn mic on</button>
           <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="play">Fullscreen</button>
           <progress id="maze-stamina" max="1" value="1" aria-label="Sprint stamina" hidden></progress>
           <button id="leave-game" class="secondary" type="button">Leave Game</button>
           <p id="fullscreen-status" role="status"></p>
+          <p id="maze-mic-status" role="status"></p>
         </div>
-        <p class="maze-instructions">WASD to move, Left Shift to sprint, Escape to release the mouse.</p>
+        <p class="maze-instructions">WASD to move, Left Shift to sprint, V to toggle the mic, Escape to release the mouse.</p>
         <div id="scene"></div>
         <form id="chat">
           <input name="message" maxlength="200" aria-label="Chat message" placeholder="Chat">

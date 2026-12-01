@@ -109,6 +109,10 @@ function createSpatialOutput(context) {
 
 async function loadPlayback(context, clip, maximumSeconds, spatial) {
   const buffer = await context.decodeAudioData(await clip.arrayBuffer());
+  return createVoicePlayback(context, buffer, maximumSeconds, spatial);
+}
+
+export function createVoicePlayback(context, buffer, maximumSeconds, spatial) {
   const source = context.createBufferSource();
   const space = spatial ? createSpatialOutput(context) : null;
   const output = space?.input ?? context.createGain();
@@ -142,6 +146,7 @@ async function loadPlayback(context, clip, maximumSeconds, spatial) {
 }
 
 export function createVoiceClips({
+  onClip,
   settings = voiceClipSettings,
   random = Math.random,
   makeRecorder = stream => new MediaRecorder(stream),
@@ -218,6 +223,7 @@ export function createVoiceClips({
           if (startedIn !== generation || !capture.hasSound || capture.failed || !data.size) return;
           clips.push(data);
           if (clips.length > settings.limit && clips.shift() === lastPlayed) lastPlayed = null;
+          onClip?.(data);
         }, { once: true });
         recorder.addEventListener('error', () => {
           capture.failed = true;

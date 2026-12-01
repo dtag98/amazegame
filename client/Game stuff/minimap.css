@@ -1,0 +1,83 @@
+.developer-minimap {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  width: min(214px, 41vw);
+  max-height: calc(100vh - 2rem);
+  overflow: hidden;
+  background: #182831;
+  color: #fff;
+  text-align: center;
+  font-size: 0.875rem;
+  pointer-events: none;
+}
+
+.minimap-interactive {
+  overflow: auto;
+  pointer-events: auto;
+}
+
+.minimap-surface {
+  position: relative;
+}
+
+.minimap-surface canvas {
+  display: block;
+  width: 100%;
+}
+
+.minimap-route {
+  position: absolute;
+  inset: 0;
+}
+
+.minimap-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.minimap-player {
+  background: #126cff;
+}
+
+.minimap-enemy {
+  background: #ec303e;
+}
+
+.minimap-last-known {
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 2px solid #ac3dce;
+}
+
+.minimap-state {
+  padding: 0.2rem;
+  text-transform: capitalize;
+}
+
+.minimap-stats {
+  padding: 0.25rem 0.45rem;
+  font-size: 0.72rem;
+  text-align: left;
+  white-space: pre-line;
+}
+
+.minimap-controls {
+  margin: 0.3rem;
+  padding: 0.3rem;
+  border: 1px solid #576872;
+}
+
+.minimap-controls button,
+.minimap-controls select {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  padding: 0.2rem;
+  font: inherit;
+}
+
