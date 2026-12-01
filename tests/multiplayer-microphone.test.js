@@ -4,6 +4,7 @@ import { createMultiplayerVoice } from '../client/src/mimic-voice.js';
 import { labelLiveFrame, liveFrameBytes } from '../shared/maze/voice-wire.js';
 
 function voiceFixture(t, getUserMedia) {
+  let amplitude = 0;
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia } } });
   t.after(() => {
@@ -14,7 +15,7 @@ function voiceFixture(t, getUserMedia) {
     state = 'running';
     resume() { return Promise.resolve(); }
     close() { this.state = 'closed'; return Promise.resolve(); }
-    createAnalyser() { return { fftSize: 0 }; }
+    createAnalyser() { return { fftSize: 0, getFloatTimeDomainData(samples) { samples.fill(amplitude); } }; }
     createMediaStreamSource() { return { connect() {} }; }
   };
   t.after(() => { delete globalThis.AudioContext; });
@@ -31,10 +32,28 @@ function voiceFixture(t, getUserMedia) {
     send,
     sendBytes: send,
   };
-  const voice = createMultiplayerVoice(room, button, status);
+  const indicator = { dataset: { signal: 'muted' }, textContent: 'Mic muted' };
+  const voice = createMultiplayerVoice(room, button, status, undefined, indicator);
   t.after(() => voice.dispose());
-  return { voice, sent, status, button, receive: (type, payload) => handlers.get(type)?.(payload) };
+  return { voice, sent, status, button, indicator, setAmplitude: value => { amplitude = value; },
+    receive: (type, payload) => handlers.get(type)?.(payload) };
 }
+
+test('the local mic indicator shows muted, quiet and sound in spectator chat', async t => {
+  const track = Object.assign(new EventTarget(), { enabled: false, readyState: 'live', stop() {} });
+  const { voice, indicator, setAmplitude } = voiceFixture(t, async () => ({
+    getAudioTracks: () => [track], getTracks: () => [track],
+  }));
+  assert.equal(indicator.dataset.signal, 'muted');
+  voice.setSpectating(true);
+  await voice.toggle();
+  assert.equal(indicator.dataset.signal, 'quiet');
+  setAmplitude(0.2);
+  voice.update(0.08, false);
+  assert.equal(indicator.dataset.signal, 'sound');
+  await voice.toggle();
+  assert.equal(indicator.dataset.signal, 'muted');
+});
 
 test('the match mic requires a toggle, pauses outside play, and releases its input when turned off', async t => {
   let permissionRequests = 0;

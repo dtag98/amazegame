@@ -164,6 +164,18 @@ test('a switch fades out for 180 ms on the audio clock before starting the new l
   assert.deepEqual(second.output.events, [['set', 0, 0.27], ['ramp', 0.2, 0.45]]);
 });
 
+test('LMS starts the preloaded chase theme after a short transition', async t => {
+  const audio = fixture(t);
+  await audio.music.unlock();
+  await flush();
+  const [ambientSource] = audio.starts;
+  audio.music.setChasing(true, true);
+  assert.equal(ambientSource.endTime, 0.04);
+  audio.advance(0.04);
+  await flush();
+  assert.equal(audio.starts[1].buffer.url, chase.url);
+});
+
 test('only the latest cue starts after changing direction during a fade', async t => {
   const audio = fixture(t);
   await audio.music.unlock();

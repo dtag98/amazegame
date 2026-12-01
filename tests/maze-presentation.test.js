@@ -4,8 +4,25 @@ import { createExplorationSuit } from '../client/src/exploration-suit.js';
 import { availableWallClearance, canOccupyEllipse, fitSuitToWalls, smoothMazePosition, suitFootprint } from '../client/src/maze-presentation.js';
 import { layout } from '../shared/maze/layout.js';
 import { createMaze, dimensions } from '../shared/maze/maze.js';
+import { createMazeSuitLocomotion } from '../client/Game stuff/maze-view.js';
 
 const maze = createMaze(layout);
+
+test('walking suits keep their proportions beside walls while presentation can nudge them inward', () => {
+  const suit = createExplorationSuit({ height: 1.7 });
+  const locomotion = createMazeSuitLocomotion(suit, maze, 0.82);
+  const original = suit.root.scale.toArray();
+  try {
+    for (const z of [2.75, 3.2, 4]) {
+      locomotion.setPose({ x: 0.755, z, yaw: 1.4 });
+      assert.deepEqual(suit.root.scale.toArray(), original);
+      assert.ok(suit.root.position.x > 0.755 && suit.root.position.x <= 1.40500001);
+      assert.equal(suit.root.rotation.y, 1.4);
+    }
+  } finally {
+    suit.dispose();
+  }
+});
 
 test('suit wall fit keeps its full depth along a corridor and envelopes a corner without a scale snap', () => {
   const radius = 0.82;

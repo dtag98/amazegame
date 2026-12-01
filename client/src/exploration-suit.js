@@ -275,8 +275,8 @@ function buildHelmet(root, { fabric, seam, rubber, visor }) {
 
 function buildSharedSuit() {
   const materials = {
-    fabric: new MeshStandardMaterial({ color: 0x858886, roughness: 0.94 }),
-    seam: new MeshStandardMaterial({ color: 0x666966, roughness: 0.96 }),
+    fabric: new MeshStandardMaterial({ color: 0xb4a453, roughness: 0.94 }),
+    seam: new MeshStandardMaterial({ color: 0x746936, roughness: 0.96 }),
     rubber: new MeshStandardMaterial({ color: 0x181a1b, roughness: 0.90 }),
     sole: new MeshStandardMaterial({ color: 0x131516, roughness: 0.95 }),
     pack: new MeshStandardMaterial({ color: 0x777c79, roughness: 0.91 }),

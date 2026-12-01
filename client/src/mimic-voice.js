@@ -6,7 +6,7 @@ import { createLivePlayback, startLiveCapture } from './live-voice.js';
 const micNotice = 'Nearby players can hear you live, and the mimic may replay your voice.';
 const spectatorNotice = 'Only spectators can hear you live.';
 
-export function createMultiplayerVoice(room, button, status, audioContext) {
+export function createMultiplayerVoice(room, button, status, audioContext, indicator) {
   const receiver = createVoiceReceiver();
   let context;
   let playback;
@@ -27,6 +27,12 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
   const livePlayback = createLivePlayback(room, () => context);
   const spectatorPlayback = createLivePlayback(room, () => context, true);
   const notice = () => spectator ? spectatorNotice : micNotice;
+
+  function showSignal(signal) {
+    if (!indicator || indicator.dataset.signal === signal) return;
+    indicator.dataset.signal = signal;
+    indicator.textContent = { muted: 'Mic muted', quiet: 'Mic quiet', sound: 'Mic picking up sound' }[signal];
+  }
 
   const mic = createMicrophone(state => {
     button.textContent = state === 'ready' ? 'Turn mic off' : 'Turn mic on';
@@ -90,6 +96,7 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
     liveUnavailable = false;
     sendSpeechUntil = 0;
     listening = false;
+    showSignal('muted');
     if (releaseDevice) mic.disable();
     if (wasEnabled) room.send('voice:mic', false);
   }
@@ -155,6 +162,7 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
     if (next === listening) return;
     listening = next;
     mic.listen(next);
+    showSignal(listening ? 'quiet' : 'muted');
     if (!next) pauseRecording();
   }
 
@@ -231,6 +239,7 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
       setPlaybackPose(nextPose, listenerPose, lookupSpeaker);
       spectatorPlayback.update(spectator);
       const { detected, loud } = mic.update(elapsed);
+      showSignal(listening ? loud ? 'sound' : 'quiet' : 'muted');
       if (loud) sendSpeechUntil = performance.now() + 180;
       if (spectator) return;
       if (detected) {

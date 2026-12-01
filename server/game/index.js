@@ -440,7 +440,8 @@ class GameRoom extends Room {
     const chaseTarget = this.enemy.chaseTarget;
     for (const { player } of this.matchPlayers.values()) {
       const range = player.chaseMusic ? progressionSettings.music.exit : progressionSettings.music.entry;
-      player.chaseMusic = player === chaseTarget && Math.hypot(player.x - this.enemy.position.x, player.z - this.enemy.position.z) <= range;
+      player.chaseMusic = player === chaseTarget &&
+        (this.pace.lms || Math.hypot(player.x - this.enemy.position.x, player.z - this.enemy.position.z) <= range);
     }
     const mimicMoved = x !== this.enemy.position.x || z !== this.enemy.position.z;
     const mimicStep = mimicMoved ? (this.enemy.state === 'chasing' ? stepModes.fast : stepModes.walk) : stepModes.idle;
