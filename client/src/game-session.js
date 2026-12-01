@@ -1,5 +1,6 @@
 export function createGameSession({ joinRoom, onChat, onRoom }) {
   let room;
+  let stopChat;
   let starting;
   let sessionVersion = 0;
 
@@ -11,11 +12,11 @@ export function createGameSession({ joinRoom, onChat, onRoom }) {
       starting = (async () => {
         const joinedRoom = existingRoom ?? await joinRoom();
         if (version !== sessionVersion) {
-          joinedRoom.leave();
+          if (!existingRoom) joinedRoom.leave();
           return undefined;
         }
         room = joinedRoom;
-        joinedRoom.onMessage('chat', onChat);
+        stopChat = joinedRoom.onMessage('chat', onChat);
         onRoom(joinedRoom);
         return joinedRoom;
       })();
@@ -25,12 +26,17 @@ export function createGameSession({ joinRoom, onChat, onRoom }) {
     sendChat(message) {
       if (room && message.length > 0 && message.length <= 200) room.send('chat', { message });
     },
-    sendMove(dx, dz) { if (room) room.send('move', { dx, dz }); },
+    sendInput(input) {
+      if (room && room.connection?.isOpen !== false) room.send('maze:input', input);
+    },
     disconnect({ leave = true } = {}) {
       sessionVersion++;
       starting = undefined;
-      if (leave) room?.leave();
+      const active = room;
       room = undefined;
+      stopChat?.();
+      stopChat = undefined;
+      if (leave) active?.leave();
     },
     get connected() { return Boolean(room); },
   };

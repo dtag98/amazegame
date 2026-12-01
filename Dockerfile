@@ -7,10 +7,11 @@ COPY shared ./shared
 RUN cd client && npm run build
 
 FROM node:22-alpine
-WORKDIR /app
+WORKDIR /app/server/game
 COPY server/game/package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 COPY server/game ./
+COPY shared /app/shared
 COPY --from=build /app/client/dist ./public
 COPY scripts/ensure-jwt-keys.mjs ./ensure-jwt-keys.mjs
 EXPOSE 3002

@@ -663,3 +663,63 @@ test('forced states persist, freeze preserves enemy timers, and Automatic resume
   assert.equal(enemy.state, 'chasing');
   assert.ok(enemy.debugSnapshot(player).lineOfSight);
 });
+
+test('multiplayer capture reports only its target and the same mimic pursues a survivor', () => {
+  const victim = { id: 'victim', ...corridorMaze.cellCenter(1, 1) };
+  const survivor = { id: 'survivor', ...corridorMaze.cellCenter(1, 7) };
+  const captures = [];
+  const observed = [];
+  const getPlayerControls = player => {
+    observed.push(player.id);
+    return { yaw: 0, forward: 0, strafe: 0, sprinted: false };
+  };
+  const enemy = createEnemy({
+    layout: corridor, maze: corridorMaze, players: [victim, survivor],
+    settings: { ...enemySettings, spawnPathDistance: 1, spawnStraightDistance: 1 },
+    random: () => 0,
+    onCapture: player => captures.push(player.id),
+  });
+  Object.assign(enemy.position, { x: victim.x + 0.8, z: victim.z });
+  enemy.forceState('chasing');
+  enemy.automatic();
+
+  enemy.update(0, [survivor, victim], 0, null, null, getPlayerControls);
+  assert.deepEqual(captures, [victim.id]);
+  assert.deepEqual(observed, [victim.id]);
+  assert.equal(enemy.caught, false);
+  assert.equal(enemy.state, 'approaching');
+  assert.equal(enemy.action, null);
+  assert.equal(enemy.debugSnapshot(victim).lastKnown, null);
+  assert.equal(enemy.position.x, victim.x + 0.8);
+
+  enemy.update(0.1, [survivor], 0, null, null, getPlayerControls);
+  assert.deepEqual(observed, [victim.id, survivor.id]);
+  assert.deepEqual(captures, [victim.id]);
+  assert.ok(enemy.position.x > victim.x + 0.8);
+});
+
+test('a disguised mimic uses the tracked player gaze until that player leaves', () => {
+  const player = { ...corridorMaze.cellCenter(1, 1), yaw: -Math.PI / 2 };
+  const other = { ...corridorMaze.cellCenter(1, 9), yaw: Math.PI / 2 };
+  const enemy = createEnemy({
+    layout: corridor, maze: corridorMaze, players: [player, other], random: () => 0,
+    settings: { ...settingsFor('following'), walkSpeed: 0, ambush: { ...enemySettings.ambush, chance: 1 } },
+  });
+  Object.assign(enemy.position, { x: player.x + 1.3, z: player.z });
+  const getPlayerControls = target => ({ yaw: target.yaw, forward: 0, strafe: 0, sprinted: false });
+  const update = (elapsed, players = [other, player]) =>
+    enemy.update(elapsed, players, 0, null, null, getPlayerControls);
+
+  update(0);
+  update(5);
+  assert.equal(enemy.state, 'trusted');
+  player.yaw = other.yaw;
+  update(0);
+  assert.equal(enemy.state, 'chasing');
+  assert.match(enemy.debugSnapshot(player).reason, /Ambushed/);
+
+  const before = { ...enemy.position };
+  update(0.1, [other]);
+  assert.equal(enemy.state, 'approaching');
+  assert.ok(enemy.position.x > before.x);
+});
