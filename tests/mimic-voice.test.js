@@ -1,7 +1,70 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { installMimicVoice } from '../server/game/mimic-voice.js';
+import { createVoiceReplay } from '../shared/maze/voice-replay.js';
 import { createVoiceReceiver, liveFrameBytes, readLiveFrame, sendVoiceClip, voiceChunkBytes, voiceClipBytes } from '../shared/maze/voice-wire.js';
+
+test('the replay timer guarantees the first clip, pauses outside range, and rolls for repeats', () => {
+  const rolls = [0.5, 0.5, 0.99, 0, 0.74, 0];
+  const schedule = createVoiceReplay(undefined, () => rolls.shift());
+  assert.equal(schedule.advance(1, true), false);
+  assert.equal(schedule.advance(30, false), false);
+  assert.equal(schedule.advance(0.5, true), true);
+  assert.equal(schedule.advance(6, true), false);
+  assert.equal(schedule.advance(0.5, true), false);
+  assert.equal(schedule.advance(5, true), true);
+});
+
+test('spectator chat stays separate through capture, round over and respawn without resetting the mic toggle', () => {
+  const handlers = new Map();
+  const players = new Map();
+  const active = new Map();
+  function client(id, caught) {
+    const player = { x: 0, z: 0, caught };
+    const messages = [];
+    players.set(id, player);
+    if (!caught) active.set(id, { player });
+    return { sessionId: id, player, messages, sendBytes: (type, frame) => messages.push([type, readLiveFrame(frame)?.id]) };
+  }
+  const speaker = client('speaker', false);
+  const alive = client('alive', false);
+  const late = client('late', true);
+  const room = { clients: [speaker, alive, late], matchPlayers: active, state: { players, phase: 'started' },
+    onMessage: (type, handler) => handlers.set(type, handler) };
+  const voice = installMimicVoice(room);
+  const bytes = new Uint8Array(liveFrameBytes);
+  const send = (type, data = bytes) => handlers.get(type)(speaker, data);
+
+  send('voice:mic', true);
+  send('voice:dead');
+  assert.deepEqual(late.messages, []);
+  active.delete('speaker');
+  speaker.player.caught = true;
+  voice.retire('speaker');
+  send('voice:live');
+  send('voice:dead');
+  send('voice:onset');
+  sendVoiceClip(bytes, chunk => send('voice:clip', chunk));
+  assert.deepEqual(alive.messages, []);
+  assert.deepEqual(late.messages, [['voice:dead', 'speaker']]);
+  assert.equal(voice.heard({ canHear: () => true }), null);
+  assert.match(voice.replay({ position: { x: 0, z: 0 } }), /No saved/);
+
+  room.state.phase = 'round-over';
+  send('voice:dead');
+  assert.equal(late.messages.length, 2);
+  voice.resetRound();
+  room.state.phase = 'started';
+  speaker.player.caught = false;
+  active.set('speaker', { player: speaker.player });
+  send('voice:dead');
+  send('voice:live');
+  assert.equal(late.messages.length, 2);
+  assert.deepEqual(alive.messages, [['voice:live', 'speaker']]);
+  send('voice:mic', false);
+  send('voice:live');
+  assert.equal(alive.messages.length, 1);
+});
 
 test('voice clips are split below the socket limit and oversized clips are discarded', () => {
   const source = new Uint8Array(voiceClipBytes).map((_, index) => index % 256);

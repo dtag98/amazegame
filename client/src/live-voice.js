@@ -13,7 +13,7 @@ export async function startLiveCapture(context, stream, onFrame) {
     processorOptions: { rate: voiceSampleRate, size: liveFrameBytes },
   });
   node.port.onmessage = ({ data }) => {
-    if (context.currentTime - data.time <= 0.12) onFrame(data.samples);
+    if (context.currentTime - data.time <= 0.12) onFrame(data.samples, data.time);
   };
   source.connect(node);
   return () => {
@@ -23,10 +23,11 @@ export async function startLiveCapture(context, stream, onFrame) {
   };
 }
 
-export function createLivePlayback(room, getContext) {
+export function createLivePlayback(room, getContext, spectator = false) {
   const speakers = new Map();
   let pose;
   let getSpeakerPose;
+  let enabled = false;
 
   function remove(id, speaker) {
     for (const node of speaker.nodes) {
@@ -38,18 +39,27 @@ export function createLivePlayback(room, getContext) {
     speakers.delete(id);
   }
 
-  const unsubscribe = room.onMessage('voice:live', frame => {
+  const unsubscribe = room.onMessage(spectator ? 'voice:dead' : 'voice:live', frame => {
     const voice = readLiveFrame(frame);
     const context = getContext();
-    if (!voice || !pose || context?.state !== 'running' || document.hidden) return;
-    const position = getSpeakerPose(voice.id);
-    if (!position || Math.hypot(position.enemy.x - pose.player.x, position.enemy.z - pose.player.z) > voiceRange) return;
+    if (!voice || !enabled || context?.state !== 'running' || document.hidden) return;
+    const position = spectator ? null : getSpeakerPose(voice.id);
+    if (!spectator && (!position || Math.hypot(position.enemy.x - pose.player.x, position.enemy.z - pose.player.z) > voiceRange)) return;
 
     const now = context.currentTime;
     let speaker = speakers.get(voice.id);
     if (!speaker) {
-      speaker = { output: createSpatialOutput(context), nodes: new Set(), nextTime: 0 };
-      speaker.output.move({ ...pose, ...position }, false);
+      let output;
+      if (spectator) {
+        const gain = context.createGain();
+        gain.gain.value = 0.8;
+        gain.connect(context.destination);
+        output = { input: gain, disconnect: () => gain.disconnect() };
+      } else {
+        output = createSpatialOutput(context);
+        output.move({ ...pose, ...position }, false);
+      }
+      speaker = { output, nodes: new Set(), nextTime: 0 };
       speakers.set(voice.id, speaker);
     }
     if (speaker.nextTime > now + 0.12) return;
@@ -71,13 +81,15 @@ export function createLivePlayback(room, getContext) {
 
   return {
     update(nextPose, lookup) {
+      enabled = Boolean(nextPose);
       pose = nextPose;
       getSpeakerPose = lookup;
       for (const [id, speaker] of speakers) {
-        const position = pose && lookup(id);
-        if (!position || document.hidden || Math.hypot(position.enemy.x - pose.player.x, position.enemy.z - pose.player.z) > voiceRange
+        const position = !spectator && pose && lookup(id);
+        if (!enabled || document.hidden || (!spectator && (!position ||
+            Math.hypot(position.enemy.x - pose.player.x, position.enemy.z - pose.player.z) > voiceRange))
             || speaker.nextTime + 0.2 < getContext().currentTime) remove(id, speaker);
-        else speaker.output.move({ ...pose, ...position }, true);
+        else if (!spectator) speaker.output.move({ ...pose, ...position }, true);
       }
     },
     dispose() {

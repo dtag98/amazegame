@@ -162,7 +162,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     enterButton.disabled = !localPlayer;
     staminaBar.value = localPlayer?.stamina ?? 1;
     staminaBar.hidden = !active || staminaBar.value >= 1;
-    micButton.hidden = micStatus.hidden = fullscreen.hidden = instructions.hidden = !localPlayer || caught;
+    micButton.hidden = micStatus.hidden = !localPlayer;
+    fullscreen.hidden = instructions.hidden = !localPlayer || caught;
     chat.hidden = messages.hidden = !localPlayer || !caught;
     const over = room.state.phase === 'round-over';
     switchButton.hidden = !caught || over || survivors().length < 2;
@@ -247,7 +248,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     if (local.caught && !caught) {
       caught = true;
       footsteps.reset();
-      voice.turnOff();
+      voice.setSpectating(true);
       voice.resetPlayback();
       tools?.dispose();
       tools = undefined;
@@ -257,6 +258,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       else watch(survivors()[0]);
     } else if (!local.caught && caught) {
       caught = false;
+      voice.setSpectating(false);
       music.dispose();
       music = createMatchMusic({ ...musicTracks, audioContext });
       if (audioContext) unlockAudio();
@@ -360,7 +362,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       if (!event.repeat) room.send('dev:command', { command: 'replay' });
       return;
     }
-    if (event.code === 'KeyV' && localPlayer && !caught && !editable(event.target)) {
+    if (event.code === 'KeyV' && localPlayer && !editable(event.target)) {
       event.preventDefault();
       if (!event.repeat) void voice.toggle();
       return;
@@ -389,7 +391,10 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   try {
     updateControls();
     syncState(room.state);
-    if (audioContext && room.state.phase === 'started') unlockAudio();
+    if (audioContext) {
+      if (room.state.phase === 'started') unlockAudio();
+      else void voice.unlock();
+    }
     view.setAnimationLoop(now => {
       const elapsed = Math.max(0, now - lastFrame) / 1000;
       lastFrame = now;

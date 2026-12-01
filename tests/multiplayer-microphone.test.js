@@ -59,3 +59,28 @@ test('denied microphone permission sends no mic events and reports that play can
   assert.deepEqual(sent, []);
   assert.match(status.textContent, /permission was denied/);
 });
+
+test('capture and respawn preserve the mic toggle and do not reopen the device', async t => {
+  let permissionRequests = 0;
+  const track = Object.assign(new EventTarget(), {
+    enabled: false, readyState: 'live', stop() { this.readyState = 'ended'; },
+  });
+  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const { voice, sent } = voiceFixture(t, async () => {
+    permissionRequests++;
+    return stream;
+  });
+  voice.setSpectating(true);
+  voice.setSpectating(false);
+  assert.equal(permissionRequests, 0);
+  voice.setPlaying(true);
+  await voice.toggle();
+  voice.setSpectating(true);
+  assert.equal(track.enabled, true);
+  voice.setSpectating(false);
+  assert.equal(track.enabled, false);
+  voice.setPlaying(true);
+  assert.equal(track.enabled, true);
+  assert.equal(permissionRequests, 1);
+  assert.deepEqual(sent, [['voice:mic', true]]);
+});

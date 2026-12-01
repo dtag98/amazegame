@@ -1,13 +1,12 @@
 import { voiceDetection } from './microphone.js';
+import { createVoiceReplay, voiceReplaySettings } from '../../shared/maze/voice-replay.js';
 
 export const voiceClipSettings = Object.freeze({
   maximumSeconds: 3,
   limit: 4,
   range: 7,
   spatialRange: 11,
-  firstDelay: [2, 4],
-  repeatDelay: [10, 18],
-  chance: 0.5,
+  ...voiceReplaySettings,
 });
 
 const acoustics = Object.freeze({
@@ -158,9 +157,7 @@ export function createVoiceClips({
   let recording = null;
   let playback = null;
   let lastPlayed = null;
-  let delay = null;
-
-  const sampleDelay = ([min, max]) => min + (max - min) * random();
+  const scheduleReplay = createVoiceReplay(settings, random);
 
   function stopPlayback() {
     const current = playback;
@@ -250,7 +247,7 @@ export function createVoiceClips({
       pause();
       clips.length = 0;
       lastPlayed = null;
-      delay = null;
+      scheduleReplay.reset();
     },
     async playLatest(context, pose = null) {
       if (!clips.length) return 'empty';
@@ -258,23 +255,20 @@ export function createVoiceClips({
       stopPlayback();
       return playClip(context, clips.at(-1), pose, true);
     },
-    update(elapsed, context, pose, allowAutomatic = Boolean(pose)) {
+    update(elapsed, context, pose, allowAutomatic = Boolean(pose), disguised = Boolean(pose)) {
+      if (!disguised || !clips.length) scheduleReplay.reset();
       if (playback?.manual && !playback.pose) return;
       if (!pose || !context || (!playback?.manual && context.state !== 'running')) {
         stopPlayback();
         return;
       }
+      const shouldReplay = scheduleReplay.advance(elapsed, allowAutomatic && clips.length > 0 && !playback?.manual);
       if (playback) {
         playback.pose = pose;
         playback.node?.move(pose);
         return;
       }
-      if (!allowAutomatic || !clips.length) return;
-      delay ??= sampleDelay(settings.firstDelay);
-      delay -= elapsed;
-      if (delay > 0) return;
-      delay = sampleDelay(settings.repeatDelay);
-      if (random() >= settings.chance) return;
+      if (!shouldReplay) return;
 
       const options = clips.length > 1 ? clips.filter(clip => clip !== lastPlayed) : clips;
       const chosen = options[Math.floor(random() * options.length)];

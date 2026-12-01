@@ -241,7 +241,7 @@ function startPlaytest() {
     const distance = enemy ? Math.hypot(enemy.position.x - position.x, enemy.position.z - position.z) : Infinity;
     const pose = playing && repeatVoice.checked && !microphone.listening && enemy &&
       (disguised || clips.spatialPreview) ? voicePose() : null;
-    clips.update(elapsed, microphone.context, pose, disguised && distance <= voiceClipSettings.range);
+    clips.update(elapsed, microphone.context, pose, disguised && distance <= voiceClipSettings.range, disguised);
     voiceNoticeTime = Math.max(0, voiceNoticeTime - elapsed);
     let voiceLabel = '';
     if (microphone.listening) voiceLabel = voice.loud ? 'Voice detected' : 'Mic listening';

@@ -1,9 +1,10 @@
 import { createMicrophone } from '../Game stuff/microphone.js';
 import { createVoiceClips, createVoicePlayback, voiceClipSettings } from '../Game stuff/voice-clips.js';
-import { createVoiceReceiver, sendVoiceClip, voiceClipBytes, voiceSampleRate } from '../../shared/maze/voice-wire.js';
+import { createVoiceReceiver, liveFrameSeconds, sendVoiceClip, voiceClipBytes, voiceSampleRate } from '../../shared/maze/voice-wire.js';
 import { createLivePlayback, startLiveCapture } from './live-voice.js';
 
 const micNotice = 'Nearby players can hear you live, and the mimic may replay your voice.';
+const spectatorNotice = 'Only spectators can hear you live.';
 
 export function createMultiplayerVoice(room, button, status, audioContext) {
   const receiver = createVoiceReceiver();
@@ -11,6 +12,9 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
   let playback;
   let pose;
   let attempt = 0;
+  let clipGeneration = 0;
+  let spectator = false;
+  let frameCutoff = 0;
   let enabled = false;
   let inControl = false;
   let listening = false;
@@ -20,15 +24,17 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
   let liveUnavailable = false;
   let sendSpeechUntil = 0;
   const livePlayback = createLivePlayback(room, () => context);
+  const spectatorPlayback = createLivePlayback(room, () => context, true);
+  const notice = () => spectator ? spectatorNotice : micNotice;
 
   const mic = createMicrophone(state => {
     button.textContent = state === 'ready' ? 'Turn mic off' : 'Turn mic on';
     button.setAttribute('aria-pressed', String(state === 'ready'));
     button.disabled = state === 'requesting';
     status.textContent = {
-      off: micNotice,
+      off: notice(),
       requesting: 'Waiting for microphone permission…',
-      ready: micNotice,
+      ready: notice(),
       denied: 'Microphone permission was denied. You can still play.',
       unavailable: 'Microphone unavailable. You can still play.',
     }[state];
@@ -37,12 +43,12 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
 
   const clips = createVoiceClips({
     async onClip(blob) {
-      const generation = attempt;
+      const generation = clipGeneration;
       const captureContext = mic.context;
-      if (!enabled || !captureContext) return;
+      if (!enabled || spectator || !captureContext) return;
       try {
         const audio = await captureContext.decodeAudioData(await blob.arrayBuffer());
-        if (!enabled || generation !== attempt) return;
+        if (!enabled || spectator || generation !== clipGeneration) return;
         const samples = audio.getChannelData(0);
         const step = audio.sampleRate / voiceSampleRate;
         const bytes = new Uint8Array(Math.min(voiceClipBytes, Math.floor(samples.length / step)));
@@ -73,6 +79,7 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
 
   function turnOff(releaseDevice = true) {
     attempt++;
+    clipGeneration++;
     const wasEnabled = enabled;
     enabled = false;
     recording = false;
@@ -102,10 +109,10 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
     const input = mic.context;
     let stop;
     try {
-      stop = await startLiveCapture(input, mic.stream, samples => {
-        if (!listening || performance.now() > sendSpeechUntil) return;
+      stop = await startLiveCapture(input, mic.stream, (samples, time) => {
+        if (!listening || time < frameCutoff || performance.now() > sendSpeechUntil) return;
         if ((room.connection?.transport?.ws?.bufferedAmount ?? 0) > 4096) return;
-        room.sendBytes('voice:live', samples);
+        room.sendBytes(spectator ? 'voice:dead' : 'voice:live', samples);
       });
     } catch {
       // Keep mimic hearing and recording available if the live worklet fails.
@@ -126,17 +133,20 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
 
   function setPlaying(playing) {
     inControl = playing;
-    const next = enabled && playing;
+    const focused = !globalThis.document?.hidden && (globalThis.document?.hasFocus?.() ?? true);
+    const next = enabled && (spectator ? focused : playing);
     if (enabled) {
-      const playingNotice = liveUnavailable ? 'Live voice unavailable. The mimic can still hear your mic.' : micNotice;
-      const message = next ? playingNotice : 'Mic paused until you enter the maze.';
+      const playingNotice = liveUnavailable
+        ? (spectator ? 'Spectator voice unavailable.' : 'Live voice unavailable. The mimic can still hear your mic.')
+        : notice();
+      const message = next ? playingNotice : spectator ? 'Mic paused while the game is unfocused.' : 'Mic paused until you enter the maze.';
       if (status.textContent !== message) status.textContent = message;
     }
     if (next === listening) return;
     listening = next;
     mic.listen(next);
     if (!next) {
-      attempt++;
+      clipGeneration++;
       sendSpeechUntil = 0;
       recording = false;
       clips.pause();
@@ -170,6 +180,18 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
 
   return {
     unlock,
+    setSpectating(value) {
+      if (spectator === value) return;
+      spectator = value;
+      clipGeneration++;
+      frameCutoff = (mic.context?.currentTime ?? 0) + liveFrameSeconds;
+      recording = false;
+      clips.clear();
+      sendSpeechUntil = 0;
+      spectatorPlayback.update(value);
+      setPlaying(false);
+      if (!mic.active && !enabled) status.textContent = notice();
+    },
     setPlaybackPose,
     resetPlayback() {
       pose = undefined;
@@ -185,8 +207,10 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
     update(elapsed, playing, nextPose, listenerPose, lookupSpeaker) {
       setPlaying(playing);
       setPlaybackPose(nextPose, listenerPose, lookupSpeaker);
+      spectatorPlayback.update(spectator);
       const { detected, loud } = mic.update(elapsed);
       if (loud) sendSpeechUntil = performance.now() + 180;
+      if (spectator) return;
       if (detected) {
         room.send('voice:onset');
         if (!recording) {
@@ -205,6 +229,7 @@ export function createMultiplayerVoice(room, button, status, audioContext) {
       turnOff();
       removePlayback();
       livePlayback.dispose();
+      spectatorPlayback.dispose();
       receiver.clear();
       stopPlayback();
       if (!audioContext && context && context.state !== 'closed') void context.close().catch(() => {});
