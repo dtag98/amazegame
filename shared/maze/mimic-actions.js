@@ -151,7 +151,11 @@ export function createMimicAction({
     const lead = makeAction(name, route);
     lead.remaining = Math.max(lead.remaining, routeDistance(position, route) / settings.walkSpeed);
     lead.waited = 0;
-    lead.lookBackIn = settings.leading.lookBackEvery;
+    lead.playerYaw = playerYaw;
+    lead.unseen = 0;
+    lead.lookBacks = 1 + Math.floor(random() * 3);
+    lead.lookBackIn = 0;
+    lead.lookBackRemaining = 0;
     return lead;
   }
 

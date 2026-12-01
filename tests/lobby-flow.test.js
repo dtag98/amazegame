@@ -93,6 +93,7 @@ function makeFlow(t, timing = {}) {
   const directories = [];
   const started = [];
   let createCalls = 0;
+  const joinOrder = [];
   let closed = 0;
   let accountReturns = 0;
   const status = document.getElementById('status');
@@ -108,7 +109,10 @@ function makeFlow(t, timing = {}) {
         directories.push(directory);
         return directory;
       },
-      async create() { return [first, second][createCalls++]; },
+      async create() {
+        joinOrder.push('create request');
+        return [first, second][createCalls++];
+      },
     },
     timing: {
       leaveTimeoutMs: 650,
@@ -118,6 +122,7 @@ function makeFlow(t, timing = {}) {
       ...timing,
     },
     status,
+    onAudioGesture() { joinOrder.push('audio gesture'); },
     onAccount() { accountReturns++; },
     onStart(room) { started.push(room); },
     onGameClosed() { closed++; },
@@ -128,7 +133,7 @@ function makeFlow(t, timing = {}) {
   });
 
   return {
-    create, start, flow, first, second, started, status, browser, waiting, directories,
+    create, start, flow, first, second, started, status, browser, waiting, directories, joinOrder,
     get createCalls() { return createCalls; },
     get closed() { return closed; },
     get accountReturns() { return accountReturns; },
@@ -154,6 +159,12 @@ function makeFlow(t, timing = {}) {
     },
   };
 }
+
+test('match audio is unlocked from the lobby click before the create request', async t => {
+  const flow = makeFlow(t);
+  await flow.startFirstMatch();
+  assert.deepEqual(flow.joinOrder, ['audio gesture', 'create request']);
+});
 
 function membershipRequests(directory) {
   return directory.messages.filter(({ type }) => type === 'membership:request');

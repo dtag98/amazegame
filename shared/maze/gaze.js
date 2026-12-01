@@ -15,6 +15,8 @@ export const gazeSettings = Object.freeze({
   closingWindow: 0.3,
   closingDistance: 0.6,
   corridorGlanceAngle: 0.25,
+  glanceOffset: [0.055, 0.16],
+  glanceClearance: 1.3,
 });
 
 const wrap = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
@@ -82,13 +84,14 @@ export function createGaze(settings, random) {
   let yaw = 0;
   let pitch = 0;
   let reason = null;
+  let glanceOffset = 0;
   const history = [];
 
   return {
     get yaw() { return yaw; },
     get pitch() { return pitch; },
     get reason() { return reason; },
-    update(dt, { position, player, bodyYaw, visible, sprinted, candidates, deliberate, tracking, trackingBearing }) {
+    update(dt, { position, player, bodyYaw, visible, sprinted, candidates, canLook, deliberate, tracking, trackingBearing }) {
       elapsed += dt;
       const nearby = visible && distanceBetween(position, player) <= settings.range;
       if (nearby) {
@@ -144,6 +147,11 @@ export function createGaze(settings, random) {
             focus = options.length ? options[Math.floor(random() * options.length)] : null;
           }
           targetYaw = focus ? 0 : sampleRange([-settings.yaw, settings.yaw], random);
+          if (canLook) {
+            const [min, max] = settings.glanceOffset;
+            const roll = random() * 2 - 1;
+            glanceOffset = (roll < 0 ? -1 : 1) * (min + Math.abs(roll) * (max - min));
+          }
           targetPitch = sampleRange([-settings.pitch, settings.pitch], random);
         } else {
           mode = 'rest';
@@ -157,7 +165,15 @@ export function createGaze(settings, random) {
       const point = mode === 'reaction' ? player : focus;
       const bearing = mode === 'rest' && tracking && visible ? trackingBearing ?? angleTo(position, player) :
         point && angleTo(position, point);
-      const desired = bearing == null ? targetYaw : clamp(wrap(bearing - bodyYaw), limit);
+      let desired = bearing == null ? targetYaw : clamp(wrap(bearing - bodyYaw), limit);
+      if (mode === 'glance' && canLook) {
+        const alternatives = focus ? [desired + glanceOffset, desired - glanceOffset, desired] : [desired];
+        if (visible) alternatives.push(wrap(angleTo(position, player) - bodyYaw));
+        alternatives.push(0, -limit / 2, limit / 2, -limit, limit);
+        desired = alternatives.map(angle => clamp(angle, limit)).find(angle => canLook(bodyYaw + angle))
+          ?? [Math.PI / 2, -Math.PI / 2, Math.PI * 0.75, -Math.PI * 0.75, Math.PI]
+            .find(angle => canLook(bodyYaw + angle)) ?? 0;
+      }
       yaw += clamp(desired - yaw, turnSpeed * dt);
       pitch += clamp(targetPitch - pitch, turnSpeed * dt * 0.4);
     },

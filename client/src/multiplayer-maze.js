@@ -58,7 +58,7 @@ function editable(target) {
   return target?.isContentEditable || target?.closest?.('input, textarea, select');
 }
 
-export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, sendInput, onLockError, onLockAcquired, onReplayStatus }) {
+export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, audioContext, sendInput, onLockError, onLockAcquired, onReplayStatus }) {
   const maze = createMaze(layout);
   const view = createMazeView(host, maze);
   const { canvas } = view;
@@ -66,9 +66,9 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   const heldKeys = new Set();
   const listeners = new AbortController();
   const cameraPosition = { x: 0, z: 0 };
-  const voice = createMultiplayerVoice(room, micButton, micStatus);
-  let music = createMatchMusic(musicTracks);
-  const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav` });
+  const voice = createMultiplayerVoice(room, micButton, micStatus, audioContext);
+  let music = createMatchMusic({ ...musicTracks, audioContext });
+  const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav`, audioContext });
   let localPlayer;
   let mimic;
   let yaw = 0;
@@ -87,12 +87,10 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   let watchedId;
   let audioTarget;
   let watchRequest = 0;
-  let audioEnabled = false;
   let hasView = false;
   let round = room.state.round;
   const panel = host.parentElement;
   const switchButton = panel.querySelector('#switch-player');
-  const audioButton = panel.querySelector('#enable-spectator-audio');
   const restartButton = panel.querySelector('#restart-round');
   const spectatorStatus = panel.querySelector('#spectator-status');
   const chat = panel.querySelector('#chat');
@@ -168,7 +166,6 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     chat.hidden = messages.hidden = !localPlayer || !caught;
     const over = room.state.phase === 'round-over';
     switchButton.hidden = !caught || over || survivors().length < 2;
-    audioButton.hidden = !caught || over || audioEnabled;
     restartButton.hidden = !over || room.state.hostId !== room.sessionId ||
       (room.state.restartMode === 'automatic' && !room.state.restartFailed);
     spectatorStatus.hidden = !caught;
@@ -205,15 +202,11 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   }
 
   function unlockAudio() {
-    void voice.unlock().then(enabled => {
-      audioEnabled = enabled;
-      if (!disposed) updateControls();
-    });
+    void voice.unlock();
     void music.unlock();
     void footsteps.unlock();
   }
 
-  listen(audioButton, 'click', unlockAudio);
 
   listen(switchButton, 'click', () => {
     if (!caught || room.state.phase !== 'started') return;
@@ -265,7 +258,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     } else if (!local.caught && caught) {
       caught = false;
       music.dispose();
-      music = createMatchMusic(musicTracks);
+      music = createMatchMusic({ ...musicTracks, audioContext });
+      if (audioContext) unlockAudio();
       snapCamera(local);
     }
     if (caught && state.phase === 'started' && (!players.has(watchedId) || players.get(watchedId).caught)) {
@@ -395,6 +389,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   try {
     updateControls();
     syncState(room.state);
+    if (audioContext && room.state.phase === 'started') unlockAudio();
     view.setAnimationLoop(now => {
       const elapsed = Math.max(0, now - lastFrame) / 1000;
       lastFrame = now;

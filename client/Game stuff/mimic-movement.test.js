@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEnemy, enemySettings } from './enemy.js';
 import { createGaze, createTrackingAim, gazeSettings, trackingSettings } from './gaze.js';
+
+test('a hallway glance stays off-center and tries the other side when the wall blocks its first aim', () => {
+  const gaze = createGaze(gazeSettings, () => 0.9);
+  gaze.update(0.2, {
+    position: { x: 0, z: 0 },
+    player: { x: 0, z: -3 },
+    bodyYaw: 0,
+    visible: false,
+    candidates: () => [{ x: 0, z: 3 }],
+    canLook: angle => angle <= 0,
+  });
+  assert.ok(gaze.yaw < -0.05 && gaze.yaw >= -0.16);
+});
 import { approximateJiggle, createInputHistory, createKeyboardGesture, keyboardSettings, movementVector } from './keyboard-motion.js';
 import { createMaze, dimensions } from './maze.js';
 import { keepsSeparation, refineMimicRoute } from './mimic-actions.js';
