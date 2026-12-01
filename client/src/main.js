@@ -21,12 +21,13 @@ const gameFullscreen = createGameFullscreen({
 const pointerLockError = 'Could not capture the mouse. Click Enter Maze to try again.';
 let csrf = '';
 let mazeView;
+function appendChat(list, message) {
+  const li = document.createElement('li');
+  li.textContent = `${message.username}: ${message.message}`;
+  document.querySelector(list).append(li);
+}
 const gameSession = createGameSession({
-  onChat: message => {
-    const li = document.createElement('li');
-    li.textContent = `${message.username}: ${message.message}`;
-    document.querySelector('#messages').append(li);
-  },
+  onChat: message => appendChat('#messages', message),
   onRoom: room => {
     accountArea.hidden = true;
     playArea.hidden = false;
@@ -38,7 +39,6 @@ const gameSession = createGameSession({
       micStatus: document.querySelector('#maze-mic-status'),
       room,
       sendInput: gameSession.sendInput,
-      onCaught: () => lobbyFlow.leaveMatch(room, 'You were caught.'),
       onLockError: () => { gameControlStatus.textContent = pointerLockError; },
       onReplayStatus: message => { gameControlStatus.textContent = message; },
       onLockAcquired: () => {
@@ -50,10 +50,12 @@ const gameSession = createGameSession({
 const lobbyFlow = createLobbyFlow({
   client: new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`),
   status,
+  onWaitingChat: message => appendChat('#lobby-messages', message),
   onAccount: () => {
     if (!logoutButton.hidden) accountArea.hidden = false;
   },
   onStart: room => {
+    document.querySelector('#lobby-messages').replaceChildren();
     gameSession.start(true, room).catch(() => {
       lobbyFlow.leaveMatch(room, 'Could not display the game.');
     });
@@ -66,6 +68,8 @@ const lobbyFlow = createLobbyFlow({
     playArea.hidden = true;
     document.querySelector('#messages').replaceChildren();
     document.querySelector('#chat').reset();
+    document.querySelector('#lobby-messages').replaceChildren();
+    document.querySelector('#lobby-chat').reset();
   },
 });
 

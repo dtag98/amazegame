@@ -97,8 +97,12 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     import { sprintSettings } from ${JSON.stringify(new URL('../shared/maze/sprint.js', import.meta.url).href)};
     await gameServerReady;
     process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice, movementScene, chaseFrom,
-      mimicState = 'chasing' }) => {
+      mimicState = 'chasing', finishRound }) => {
       const room = matchMaker.getLocalRoomById(roomId);
+      if (finishRound) {
+        for (const { player } of room.matchPlayers.values()) room.markCaught(player);
+        return;
+      }
       if (movementScene) {
         for (const [id, position] of movementScene.players) {
           const controls = room.matchPlayers.get(id);
@@ -261,7 +265,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     const sendInput = (room, fields) => room.send('maze:input', {
       forward: 0, strafe: 0, sprint: false, yaw: 0, pitch: 0, ...fields,
     });
-    const playerState = (viewer, subject = viewer) => viewer.state.players.get(subject.sessionId);
+    const playerState = (viewer, subject = viewer) => viewer.state.players?.get(subject.sessionId);
     const hasChaseMusic = (viewer, subject = viewer) => playerState(viewer, subject)?.chaseMusic;
     async function until(predicate) {
       for (let tries = 0; tries < 150; tries++) {
@@ -357,11 +361,11 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     host.send('lobby:start');
     host.send('lobby:start');
     await until(() => host.state.phase === 'started' && guest.state.phase === 'started'
-      && !lobbies.some(lobby => lobby.id === host.roomId));
+      && lobbies.some(lobby => lobby.id === host.roomId && lobby.phase === 'started'));
     assert.deepEqual([host.roomId, guest.roomId], before);
     assert.equal(before[0], before[1]);
-    await assert.rejects(player('late').consumeSeatReservation(reserve), /no longer waiting/);
-    await assert.rejects(player('late').joinById(host.roomId));
+    const late = await track(player('late').consumeSeatReservation(reserve));
+    await until(() => playerState(late)?.caught);
     const [hostSpawn, guestSpawn] = [playerState(host).toJSON(), playerState(guest).toJSON()];
     assert.notEqual(spawnKey(hostSpawn), spawnKey(guestSpawn));
     for (const spawnPoint of [hostSpawn, guestSpawn]) {
@@ -388,9 +392,14 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     other.onMessage('chat', message => otherChat.push(message));
     const sameRoomChat = [];
     guest.onMessage('chat', message => sameRoomChat.push(message));
+    const spectatorChat = [];
+    late.onMessage('chat', message => spectatorChat.push(message));
+    host.onMessage('chat', () => {});
     host.send('chat', { message: 'Meet in the maze.' });
-    await until(() => sameRoomChat.length > 0);
-    assert.deepEqual(sameRoomChat, [{ username: 'host', message: 'Meet in the maze.' }]);
+    late.send('chat', { message: 'Watching the maze.' });
+    await until(() => spectatorChat.length > 0);
+    assert.deepEqual(sameRoomChat, []);
+    assert.deepEqual(spectatorChat, [{ username: 'late', message: 'Watching the maze.' }]);
 
     const hostHeading = movementHeading(hostSpawn, guestSpawn);
     const guestHeading = movementHeading(guestSpawn, hostSpawn);
@@ -500,8 +509,8 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(guest.state.mimic.stepMode, stepModes.idle);
     server.send({ roomId: host.roomId, sessionId: host.sessionId });
     await expectChaseMusic(host);
-    assert.equal(host.state.players.size, 2);
-    assert.equal(guest.state.players.size, 2);
+    assert.equal(host.state.players.size, 3);
+    assert.equal(guest.state.players.size, 3);
     assert.equal(other.state.mimic.revealed, false);
     assert.equal(hasChaseMusic(other), false);
     assert.equal(playerState(other).stepMode, stepModes.idle);
@@ -520,7 +529,8 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     host.send('chat', { message: 'This player has already been caught.' });
     await delay(150);
     assert.deepEqual(positionOf(playerState(guest, host)), caughtPosition);
-    assert.equal(sameRoomChat.length, 1);
+    assert.equal(sameRoomChat.length, 0);
+    assert.equal(spectatorChat.at(-1).username, 'host');
     assert.deepEqual(otherChat, []);
     assert.equal(await hostMembership.request(), true);
     await host.leave();
@@ -577,7 +587,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => listing()?.count === 16 && listing().capacity === 16);
     assert.equal(full.state.phase, 'waiting');
     full.send('lobby:start');
-    await until(() => full.state.phase === 'started' && !listing());
+    await until(() => full.state.phase === 'started' && listing()?.phase === 'started');
     const fullSpawns = [...full.state.players.values()];
     assert.equal(new Set(fullSpawns.map(spawnKey)).size, 16);
     assert.ok(fullSpawns.every(({ x, z }) => maze.canOccupy(x, z, radius)));
@@ -608,14 +618,16 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     devGuest.send('dev:command', { command: 'reset' });
     await delay(150);
     assert.equal(diagnostics.stats.frozen, false);
-    assert.equal(devHost.state.spawnRevision, undefined);
+    assert.equal(devHost.state.spawnRevision, 1);
     assert.equal(guestSawDiagnostics, false);
+    devHost.send('dev:command', { command: 'action', value: 'leading' });
+    await until(() => diagnostics.action === 'leading' && diagnostics.stats.override?.action === 'leading');
     server.send({ roomId: devHost.roomId, sessionId: devHost.sessionId });
     await until(() => hasChaseMusic(devHost) && hasChaseMusic(devGuest, devHost));
     devHost.send('dev:command', { command: 'freeze' });
     await until(() => diagnostics.stats.frozen);
     devHost.send('dev:command', { command: 'reset' });
-    await until(() => devHost.state.spawnRevision === 1 && devGuest.state.spawnRevision === 1);
+    await until(() => devHost.state.spawnRevision === 2 && devGuest.state.spawnRevision === 2);
     assert.equal(devGuest.state.players.size, 2);
     assert.equal(hasChaseMusic(devHost), false);
     assert.equal(hasChaseMusic(devGuest, devHost), false);
@@ -677,5 +689,38 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     devHost.sendBytes('voice:live', speech);
     await delay(100);
     assert.equal(live.length, 1);
+
+    server.send({ roomId: host.roomId, finishRound: true });
+    await until(() => late.state.phase === 'round-over');
+    assert.equal(late.state.finalView.id, guest.sessionId);
+    assert.ok(late.state.restartSeconds > 0);
+    const betweenRounds = await track(player('between_rounds').joinById(host.roomId));
+    await until(() => playerState(betweenRounds)?.caught);
+    for (let attempt = 0; attempt < 60 && late.state.round < 2; attempt++) await delay(200);
+    assert.equal(late.state.round, 2);
+    assert.equal(late.state.phase, 'started');
+    assert.equal(playerState(late).caught, false);
+    assert.equal(playerState(betweenRounds).caught, false);
+
+    const manual = await track(player('manual').create('game'));
+    const manualGuest = await track(player('manual_guest').joinById(manual.roomId));
+    manual.onMessage('chat', () => {});
+    const waitingChat = [];
+    manualGuest.onMessage('chat', message => waitingChat.push(message));
+    manualGuest.send('chat', { message: 'Ready' });
+    await until(() => waitingChat.length === 1);
+    manual.send('lobby:restart-mode', 'manual');
+    await until(() => manualGuest.state.restartMode === 'manual');
+    manual.send('lobby:start');
+    await until(() => manualGuest.state.phase === 'started');
+    server.send({ roomId: manual.roomId, finishRound: true });
+    await until(() => manualGuest.state.phase === 'round-over');
+    manualGuest.send('round:restart');
+    await delay(150);
+    assert.equal(manualGuest.state.round, 1);
+    await manual.leave();
+    await until(() => manualGuest.state.hostId === manualGuest.sessionId);
+    manualGuest.send('round:restart');
+    await until(() => manualGuest.state.round === 2 && !playerState(manualGuest).caught);
   });
 });

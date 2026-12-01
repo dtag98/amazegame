@@ -100,8 +100,8 @@ export function createNavigation(layout, maze) {
     return best && { ...best, route: routes.routeTo(best.goal) };
   }
 
-  const isIntersection = ({ row, column }) =>
-    directions.filter(([dr, dc]) => isWalkable(row + dr, column + dc)).length >= 3;
+  const exits = ({ row, column }) => directions.filter(([dr, dc]) => isWalkable(row + dr, column + dc));
+  const isIntersection = cell => exits(cell).length >= 3;
 
-  return { cellAt, center, isIntersection, search, selectTarget };
+  return { cellAt, center, exits, isIntersection, search, selectTarget };
 }

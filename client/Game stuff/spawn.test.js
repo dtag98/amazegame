@@ -48,15 +48,16 @@ test('repeated resets avoid the current player cell and select a fresh enemy', (
   }
 });
 
-test('a lobby starts together in unique cells with a mimic spawn separated from every player', () => {
+test('a full lobby starts spread across unique cells with a mimic spawn separated from every player', () => {
   const maze = createMaze(layout);
   const navigation = createNavigation(layout, maze);
   for (const roll of [0, 0.2, 0.5, 0.8, 0.999]) {
     const spawns = choosePlayerSpawns(layout, maze, dimensions.playerRadius, 16, () => roll);
     assert.equal(spawns.length, 16);
     assert.equal(new Set(spawns.map(({ row, column }) => `${row},${column}`)).size, 16);
-    const orderedCells = navigation.search(spawns[0]).cells().slice(0, spawns.length);
-    assert.deepEqual(spawns.map(({ row, column }) => ({ row, column })), orderedCells);
+    const fromFirst = navigation.search(spawns[0]);
+    assert.ok(spawns.slice(1).every(spawn => Number.isFinite(fromFirst.distanceTo(spawn))));
+    assert.ok(spawns.slice(1).some(spawn => fromFirst.distanceTo(spawn) >= 8));
 
     const players = spawns.map(spawn => spawn.position);
     const enemy = createEnemy({ layout, maze, players, random: () => roll });

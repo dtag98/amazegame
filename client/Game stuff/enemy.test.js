@@ -24,6 +24,118 @@ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6,
 const corridor = ['#############', '#...........#', '#############'];
 const corridorMaze = createMaze(corridor);
 
+function copyFixture(roll, leading = false) {
+  const open = ['###########', ...Array(7).fill('#.........#'), '###########'];
+  const copyMaze = createMaze(open);
+  const player = copyMaze.cellCenter(4, 5);
+  const settings = { ...settingsFor('following'), social: enemySettings.social,
+    mimicDurationMin: 30, mimicDurationMax: 30, leading: { ...enemySettings.leading, chance: Number(leading) } };
+  const enemy = createEnemy({ layout: open, maze: copyMaze, player, settings, random: () => roll });
+  Object.assign(enemy.position, { x: player.x, z: player.z + (leading ? -2.2 : 2.2) });
+  enemy.forceState('trusted');
+  enemy.automatic();
+  const tick = (axis, sign = 0) => {
+    if (axis === 'strafe') player.x += sign * 0.18;
+    if (axis === 'forward') player.z -= sign * 0.18;
+    enemy.update(0.1, [player], 0, {
+      strafe: axis === 'strafe' ? sign : 0,
+      forward: axis === 'forward' ? sign : 0,
+    });
+  };
+  tick();
+  return { enemy, tick };
+}
+
+test('trusted movement copying is more likely for A/D than W/S and only rolls once per burst', () => {
+  const copies = (axis, roll) => {
+    const { enemy, tick } = copyFixture(roll);
+    let count = 0;
+    let wasCopying = false;
+    for (let step = 0; step < 70; step++) {
+      tick(axis, Math.floor(step / 2) % 2 === 0 ? 1 : -1);
+      const copying = enemy.action === 'copying';
+      if (copying && !wasCopying) count++;
+      wasCopying = copying;
+    }
+    return count;
+  };
+  assert.equal(copies('strafe', 0.60), 1);
+  assert.equal(copies('strafe', 0.65), 0);
+  assert.equal(copies('forward', 0.44), 1);
+  assert.equal(copies('forward', 0.45), 0);
+});
+
+test('a copy needs fresh movement and a new burst after the cooldown', () => {
+  const { enemy, tick } = copyFixture(0.6);
+  const idle = count => {
+    for (let frame = 0; frame < count; frame++) tick();
+  };
+  const burst = () => {
+    let copied = false;
+    for (const sign of [1, 1, -1, -1, 1, 1]) {
+      tick('strafe', sign);
+      copied ||= enemy.action === 'copying';
+    }
+    return copied;
+  };
+  assert.equal(burst(), true);
+  idle(17);
+  assert.equal(enemy.action, 'following');
+  assert.equal(burst(), false);
+  idle(20);
+  assert.equal(enemy.action, 'following');
+  assert.equal(burst(), true);
+});
+
+test('a fresh A/D burst can interrupt a lead', () => {
+  const { enemy, tick } = copyFixture(0, true);
+  for (let frame = 0; frame < 30 && enemy.action !== 'leading'; frame++) tick();
+  assert.equal(enemy.action, 'leading');
+  for (const sign of [1, 1, -1, -1, 1, 1]) tick('strafe', sign);
+  assert.equal(enemy.action, 'copying');
+});
+
+test('a lead favors a reachable dead end and gives up if the player stays behind', () => {
+  const player = corridorMaze.cellCenter(1, 7);
+  const position = corridorMaze.cellCenter(1, 8);
+  const navigation = createNavigation(corridor, corridorMaze);
+  const settings = { ...settingsFor('following'), mimicDurationMin: 30, mimicDurationMax: 30 };
+  const lead = createMimicAction({
+    name: 'leading', maze: corridorMaze, navigation, position, player, playerYaw: -Math.PI / 2,
+    fromPlayer: playerDistances(navigation, player), settings, random: () => 0,
+  });
+  assert.deepEqual(lead.route.at(-1).cell, { row: 1, column: 11 });
+
+  const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, settings, random: () => 0 });
+  Object.assign(enemy.position, position);
+  enemy.forceState('trusted');
+  enemy.automatic();
+  for (let step = 0; step < 25 && enemy.action !== 'leading'; step++) enemy.update(0.1, [player], -Math.PI / 2);
+  assert.equal(enemy.action, 'leading');
+  for (let step = 0; step < 50; step++) enemy.update(0.1, [player], -Math.PI / 2);
+  assert.ok(enemy.position.x > position.x);
+  assert.equal(enemy.action, 'following');
+});
+
+test('the mimic can take a clear path into the player’s view and lead along an ordinary corridor', () => {
+  const open = ['###########', ...Array(7).fill('#.........#'), '###########'];
+  const openMaze = createMaze(open);
+  const navigation = createNavigation(open, openMaze);
+  const player = openMaze.cellCenter(4, 4);
+  const position = { x: player.x - 2.5, z: player.z };
+  const lead = createMimicAction({
+    name: 'leading', maze: openMaze, navigation, position, player, playerYaw: -Math.PI / 2,
+    fromPlayer: playerDistances(navigation, player), settings: enemySettings, random: () => 0,
+  });
+  assert.ok(lead.route.at(-1).point.x > player.x);
+  let previous = position;
+  for (const { point } of lead.route) {
+    assert.ok(openMaze.hasClearSegment(previous, point, enemySettings.radius));
+    assert.ok(keepsSeparation(previous, point, player, enemySettings.separation));
+    previous = point;
+  }
+});
+
 function settingsFor(action) {
   const actions = Object.fromEntries(Object.entries(enemySettings.actions).map(([name, config]) =>
     [name, { ...config, weight: Number(name === action) }]));
@@ -363,7 +475,8 @@ test('capture requires contact and clear sight in an automatic chase', () => {
 test('weighted selection covers all actions, avoids repeats, and samples configured duration bounds', () => {
   const { actions } = enemySettings;
   const rolls = [0, 0.25, 0.5, 0.6, 0.75, 0.85, 0.95];
-  assert.deepEqual(rolls.map(roll => selectAction(actions, null, () => roll)), Object.keys(actions));
+  assert.deepEqual(rolls.map(roll => selectAction(actions, null, () => roll)),
+    Object.keys(actions).filter(name => actions[name].weight > 0));
   assert.equal(selectAction(actions, 'following', () => 0), 'exploring');
   assert.equal(selectAction(settingsFor('following').actions, 'following', () => 0), 'following');
   for (const { duration: [min, max] } of Object.values(actions)) {
@@ -606,7 +719,7 @@ test('blocked automatic pursuit retries once, then completes its recovery pause 
   assert.ok(enemy.position.x > still.x);
 });
 
-test('all seven forced actions retain their override, including an unavailable action', () => {
+test('forced actions retain their override, including an unavailable action', () => {
   for (const action of Object.keys(enemySettings.actions)) {
     const actionMaze = action === 'hesitating' ? maze : corridorMaze;
     const actionLayout = action === 'hesitating' ? layout : corridor;
