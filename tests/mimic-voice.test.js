@@ -96,9 +96,14 @@ test('a match uses authoritative sound positions and sends one mimic clip only t
     assert.deepEqual(listener.heard, [samples]);
     assert.deepEqual(distant.heard, []);
     assert.deepEqual(caught.heard, []);
+    voice.retire(speaker.sessionId);
+    members.delete(speaker.sessionId);
     send('voice:mic', false);
-    voice.update(enemy, now + 20000);
-    assert.equal(listener.heard.length, 1);
+    assert.match(voice.replay(enemy, now + 5000), /Forced/);
+    assert.deepEqual(listener.heard, [samples, samples]);
+    assert.equal(speaker.heard.length, 1);
+    voice.clear(speaker.sessionId);
+    assert.match(voice.replay(enemy, now + 7000), /No saved/);
   } finally {
     Math.random = random;
   }

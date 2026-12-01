@@ -20,7 +20,8 @@ export const enemySettings = Object.freeze({
   slowApproachDistance: 20,
   hunt: { stepSeconds: 5, speedBonus: 0.65, maxSteps: 3, patience: [1, 0.8, 0.6] },
   cautious: { entryRange: 6, contactRange: 5, gap: [3.5, 4.25], trustTime: 2.5, lostContact: 1.5 },
-  trustedCopy: { chance: 0.2, cooldown: 5 },
+  trustedCopy: { strafe: 0.65, forward: 0.45, cooldown: 3, quiet: 0.35 },
+  leading: { chance: 0.25, cooldown: 10, distance: [2, 7], waitGap: 4.5, waitTime: 1.5, lookBackEvery: 1.3 },
   followOffset: { enabled: true, lateral: [0.25, 0.55], forward: 1.15 },
   mimicDurationMin: 5,
   mimicDurationMax: 15,
@@ -42,6 +43,7 @@ export const enemySettings = Object.freeze({
     hesitating: { weight: 10, duration: [3, 3], distance: [0, 6], pause: [0.4, 1] },
     retreating: { weight: 10, duration: [1, 2.5], distance: [1.5, 6] },
     sprinting: { weight: 5, duration: [0.5, 1.25], distance: [1.5, 6] },
+    leading: { weight: 0, duration: [2, 4] },
   },
   chaseSpeed: 6,
   chaseStopDistance: 0.65,
@@ -170,6 +172,8 @@ export function createEnemy({
   let checkedPlayer = false;
   let copyIn = 0;
   let copyBurst = false;
+  let copyQuiet = 0;
+  let leadIn = 0;
   let sideRoute = [];
   let sidePause = null;
   let sidestep = false;
@@ -328,6 +332,8 @@ export function createEnemy({
       mimicElapsed = 0;
       copyIn = 0;
       copyBurst = false;
+      copyQuiet = 0;
+      leadIn = 0;
       if (prior !== 'trusted') {
         motion = createMotionHistory(settings.social);
         inputs = createInputHistory(settings.social.history);
@@ -345,7 +351,7 @@ export function createEnemy({
     }
   }
 
-  function beginAction(name, strict = false, destination, why = null, { probe, copy } = {}) {
+  function beginAction(name, strict = false, destination, why = null, { probe, copy, playerYaw } = {}) {
     if (name !== 'following') {
       sideRoute = [];
       sidePause = null;
@@ -366,7 +372,7 @@ export function createEnemy({
       return;
     }
     action = createMimicAction({
-      name, maze, navigation, position, player: target, fromPlayer, settings, random, strict, destination,
+      name, maze, navigation, position, player: target, playerYaw, fromPlayer, settings, random, strict, destination,
     });
     if (action) previousAction = action.name;
     if (!action) retryIn = settings.repathInterval;
@@ -590,7 +596,67 @@ export function createEnemy({
     return true;
   }
 
-  function mimic(elapsed, check, visible) {
+  function tryCopy(elapsed, eligible) {
+    copyIn = Math.max(0, copyIn - elapsed);
+    if (!eligible) {
+      if (action?.name === 'copying') action = null;
+      copyQuiet += elapsed;
+      if (copyQuiet >= settings.trustedCopy.quiet) copyBurst = false;
+      return;
+    }
+    const patterns = motion.detect(position).patterns;
+    const keys = patterns.length ? inputs.recent(settings.social.copyTime) : [];
+    const axis = patterns.includes('strafing') && hasReversals(keys, 'strafe', settings.social.reversals) ? 'strafe' :
+      patterns.includes('forward/backward') && hasReversals(keys, 'forward', settings.social.reversals) ? 'forward' : null;
+    if (!axis) {
+      copyQuiet += elapsed;
+      if (copyQuiet >= settings.trustedCopy.quiet) copyBurst = false;
+      return;
+    }
+    copyQuiet = 0;
+    if (copyBurst) return;
+    copyBurst = true;
+    if (copyIn > waypointTolerance || (action && !['following', 'leading'].includes(action.name))) return;
+    copyIn = settings.trustedCopy.cooldown;
+    if (random() >= settings.trustedCopy[axis]) return;
+    const copy = approximateJiggle(keys, axis, settings.social.keyboard, random);
+    const reply = createSocialAction({ name: 'copying', maze, navigation, position, player: target, copy, settings, random });
+    if (!reply) return;
+    action = reply;
+    previousAction = action.name;
+    sideRoute = [];
+    sidePause = null;
+    sidestep = false;
+    reason = 'Copied the player’s movement';
+  }
+
+  function runLeading(elapsed, visible) {
+    const lead = action;
+    if (!lead.route.length || !visible || distanceBetween(position, target) > settings.leading.waitGap) {
+      lead.waited += elapsed;
+      face(target.x - position.x, target.z - position.z, elapsed);
+      if (lead.waited >= settings.leading.waitTime) {
+        action = null;
+        reason = 'Stopped leading and returned to following';
+      }
+      return;
+    }
+    lead.waited = 0;
+    const activeTime = Math.min(elapsed, lead.remaining);
+    const lookingBack = lead.lookBackIn <= 0;
+    move(lead.route, settings.walkSpeed * activeTime, elapsed, true, !lookingBack);
+    lead.remaining -= activeTime;
+    if (lookingBack) face(target.x - position.x, target.z - position.z, elapsed);
+    lead.lookBackIn -= elapsed;
+    if (lead.lookBackIn <= -0.4) lead.lookBackIn = settings.leading.lookBackEvery;
+    lead.blocked = blocked ? lead.blocked + elapsed : 0;
+    if (lead.blocked >= settings.blockedTimeout || (lead.remaining <= waypointTolerance && lead.route.length)) {
+      action = null;
+      reason = 'The leading route was blocked';
+    }
+  }
+
+  function mimic(elapsed, check, visible, playerYaw) {
     if (!target) return;
     const forcedAction = override?.action;
     if (!action && retryIn > 0) {
@@ -605,22 +671,10 @@ export function createEnemy({
     if (closing && action?.name !== 'following' && !action?.recovering) {
       beginAction('following', false, null, 'Closed the gap before revealing');
     }
-    copyIn = Math.max(0, copyIn - elapsed);
+    leadIn = Math.max(0, leadIn - elapsed);
     const canCopy = !override && !closing && settings.social.enabled && visible &&
       distanceBetween(position, target) <= settings.social.range;
-    const patterns = canCopy ? motion.detect(position).patterns : [];
-    const keys = patterns.length ? inputs.recent(settings.social.copyTime) : [];
-    const axis = patterns.includes('strafing') && hasReversals(keys, 'strafe', settings.social.reversals) ? 'strafe' :
-      patterns.includes('forward/backward') && hasReversals(keys, 'forward', settings.social.reversals) ? 'forward' : null;
-    const burst = axis !== null;
-    if (burst && !copyBurst && copyIn <= waypointTolerance && (!action || action.name === 'following')) {
-      copyIn = settings.trustedCopy.cooldown;
-      if (random() < settings.trustedCopy.chance) {
-        beginAction('copying', true, null, 'Copied the player’s movement',
-          { copy: approximateJiggle(keys, axis, settings.social.keyboard, random) });
-      }
-    }
-    copyBurst = burst;
+    if (!override) tryCopy(elapsed, canCopy);
     if ((check || !action) && !action?.recovering && action?.name !== 'following' &&
         forcedAction !== 'following' && forcedAction !== 'observing') {
       const anchor = navigation.cellAt(position, settings.radius);
@@ -640,13 +694,17 @@ export function createEnemy({
     if (!action) {
       beginAction(forcedAction ?? (settings.actions.following.weight > 0 ? 'following' :
         selectAction(settings.actions, previousAction, random)),
-        Boolean(forcedAction), null, forcedAction ? `Forced ${forcedAction}` : null);
+        Boolean(forcedAction), null, forcedAction ? `Forced ${forcedAction}` : null, { playerYaw });
       if (!action) {
         blocked = Boolean(forcedAction);
         return;
       }
     }
 
+    if (action.name === 'leading') {
+      runLeading(elapsed, visible);
+      return;
+    }
     if (action.social) {
       runSocial(elapsed);
       return;
@@ -712,7 +770,19 @@ export function createEnemy({
     } else {
       action.blocked = 0;
     }
-    if (action.remaining <= 0) action = null;
+    if (action.remaining <= 0) {
+      action = null;
+      if (following && !override && !closing && visible && leadIn <= waypointTolerance) {
+        leadIn = settings.leading.cooldown;
+        if (random() < settings.leading.chance) {
+          beginAction('leading', true, null, 'Moved ahead to lead the player', { playerYaw });
+          if (!action) {
+            retryIn = 0;
+            beginAction('following', false, null, 'No safe lead route; resumed following');
+          }
+        }
+      }
+    }
   }
 
   function mazeDistanceTo(player) {
@@ -980,7 +1050,7 @@ export function createEnemy({
 
       const previous = action?.name;
       if (state === 'cautious') checkPlayer(elapsed, check, visible, straightDistance);
-      if (state === 'trusted') mimic(elapsed, check, visible);
+      if (state === 'trusted') mimic(elapsed, check, visible, playerYaw);
       if (disguised()) {
         const name = action?.name ?? previous;
         const deliberate = ['spinning', 'nodding', 'head-shaking', 'staring'].includes(name);

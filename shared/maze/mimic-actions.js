@@ -100,8 +100,38 @@ export function refineMimicRoute(route, maze, position, player, settings, random
   return refined;
 }
 
+function findLeadingRoute({ maze, navigation, position, player, playerYaw, fromPlayer, settings, random }) {
+  const { radius, separation, mimicLeash, leading } = settings;
+  const ahead = point => -(point.x - player.x) * Math.sin(playerYaw) - (point.z - player.z) * Math.cos(playerYaw);
+  const safe = (from, to) => maze.hasClearSegment(from, to, radius) && keepsSeparation(from, to, player, separation);
+  const passing = ahead(position) < 1 ? findPassingRoute(maze, position, player, settings) : null;
+  const prefix = passing && ahead(passing.at(-1).point) >= 1 &&
+    passing.every(({ point }) => fromPlayer(navigation.cellAt(point)) <= mimicLeash) ? passing : [];
+  const start = prefix.at(-1)?.point ?? position;
+  const anchor = navigation.cellAt(start, radius);
+  if (!anchor) return null;
+  const routes = navigation.search(anchor, (cell, from) => fromPlayer(cell) <= mimicLeash &&
+    safe(sameCell(from, anchor) ? start : navigation.center(from), navigation.center(cell)));
+  const destinations = routes.cells().filter(cell => {
+    const distance = routes.distanceTo(cell);
+    const point = navigation.center(cell);
+    return distance >= leading.distance[0] && distance <= leading.distance[1] && ahead(point) >= 1;
+  });
+  const priority = cell => {
+    const exits = navigation.exits(cell);
+    if (exits.length === 1) return 2;
+    if (exits.length === 2 && (exits[0][0] !== -exits[1][0] || exits[0][1] !== -exits[1][1])) return 1;
+    return 0;
+  };
+  if (!destinations.length) return prefix.length ? prefix : null;
+  const best = Math.max(...destinations.map(priority));
+  const choices = destinations.filter(cell => priority(cell) === best);
+  const goal = choices[Math.floor(random() * choices.length)];
+  return [...prefix, ...routes.routeTo(goal).slice(1).map(cell => ({ cell, point: navigation.center(cell) }))];
+}
+
 export function createMimicAction({
-  name, maze, navigation, position, player, fromPlayer, settings, random, strict = false, destination = null,
+  name, maze, navigation, position, player, playerYaw = 0, fromPlayer, settings, random, strict = false, destination = null,
 }) {
   const action = settings.actions[name];
   const makeAction = (selected, route = []) => ({
@@ -114,6 +144,15 @@ export function createMimicAction({
   if (name === 'observing') return makeAction(name);
   if (name === 'following') {
     return { ...makeAction(name), gap: sampleRange(action.distance, random) };
+  }
+  if (name === 'leading') {
+    const route = findLeadingRoute({ maze, navigation, position, player, playerYaw, fromPlayer, settings, random });
+    if (!route) return null;
+    const lead = makeAction(name, route);
+    lead.remaining = Math.max(lead.remaining, routeDistance(position, route) / settings.walkSpeed);
+    lead.waited = 0;
+    lead.lookBackIn = settings.leading.lookBackEvery;
+    return lead;
   }
 
   if (name === 'passing') {

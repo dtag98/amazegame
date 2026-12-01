@@ -218,12 +218,18 @@ class GameState extends Schema {
     this.lobbyName = '';
     this.hostId = '';
     this.capacity = capacity;
+    this.restartMode = 'automatic';
+    this.round = 0;
+    this.restartSeconds = 0;
+    this.restartFailed = false;
     if (dev) this.dev = true;
   }
 }
 defineTypes(GameState, {
   players: { map: Player }, phase: 'string', lobbyName: 'string', hostId: 'string', capacity: 'number',
   mimic: Mimic, dev: 'boolean', spawnRevision: 'number',
+  restartMode: 'string', round: 'number', restartSeconds: 'number', restartFailed: 'boolean',
+  finalView: Player,
 });
 class GameRoom extends Room {
   static onAuth = matchmakingAuth;
@@ -242,6 +248,14 @@ class GameRoom extends Room {
       }
       this.startMatch(client);
     });
+    this.onMessage('lobby:restart-mode', (client, mode) => {
+      if (this.state.phase === 'waiting' && client.sessionId === this.state.hostId &&
+          (mode === 'automatic' || mode === 'manual')) this.state.restartMode = mode;
+    });
+    this.onMessage('round:restart', client => {
+      if (this.state.phase === 'round-over' && client.sessionId === this.state.hostId &&
+          (this.state.restartMode === 'manual' || this.state.restartFailed)) this.startMatch(client);
+    });
     this.onMessage('maze:input', (client, data) => {
       if (this.state.phase !== 'started') return;
       const controls = this.matchPlayers.get(client.sessionId);
@@ -256,29 +270,61 @@ class GameRoom extends Room {
       controls.expiresAt = now + inputTimeout;
     });
     this.onMessage('chat', (client, data) => {
-      if (this.state.phase !== 'started' || !this.matchPlayers.has(client.sessionId)) return;
+      if (!this.state.players.has(client.sessionId) || this.matchPlayers.has(client.sessionId)) return;
       const meta = client.userData;
       if (Date.now() - meta.lastChat < 500) return;
       meta.lastChat = Date.now();
       if (typeof data?.message !== 'string' || data.message.length < 1 || data.message.length > 200) return;
-      this.broadcast('chat', { username: meta.username, message: data.message });
+      for (const listener of this.clients) {
+        if (!this.matchPlayers.has(listener.sessionId)) listener.send('chat', { username: meta.username, message: data.message });
+      }
     });
   }
 
   startMatch(client) {
     const players = [...this.state.players.values()];
-    if (!this.placePlayers(players, client)) return;
+    if (!this.placePlayers(players, client)) {
+      if (this.state.phase === 'round-over') this.state.restartFailed = true;
+      return;
+    }
+    this.restartTimer?.clear();
+    this.restartTimer = undefined;
+    this.state.restartFailed = false;
+    this.state.restartSeconds = 0;
+    this.state.finalView = undefined;
+    this.state.round++;
+    this.state.spawnRevision = (this.state.spawnRevision ?? 0) + 1;
+    for (const player of players) this.voice.clear(player.id);
     this.state.phase = 'started';
-    this.lock();
     this.publishLobby();
-    this.setSimulationInterval(elapsedMs => this.simulate(elapsedMs), simulationInterval);
+    if (this.state.round === 1) this.setSimulationInterval(elapsedMs => this.simulate(elapsedMs), simulationInterval);
+  }
+
+  endRound(player) {
+    if (this.state.phase !== 'started' || this.matchPlayers.size || !this.state.players.size) return;
+    const final = new Player(player.id, player.username);
+    Object.assign(final, { x: player.x, z: player.z, yaw: player.yaw, pitch: player.pitch });
+    this.state.finalView = final;
+    this.state.phase = 'round-over';
+    this.state.mimic.stepMode = stepModes.idle;
+    this.publishLobby();
+    if (this.state.restartMode !== 'automatic') return;
+    const deadline = performance.now() + 10000;
+    this.state.restartSeconds = 10;
+    this.restartTimer = this.clock.setInterval(() => {
+      this.state.restartSeconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+      if (this.state.restartSeconds) return;
+      this.restartTimer.clear();
+      this.restartTimer = undefined;
+      this.startMatch(this.clients.getById(this.state.hostId));
+    }, 100);
   }
 
   placePlayers(players, client) {
     let spawns;
     let enemy;
     try {
-      spawns = choosePlayerSpawns(layout, maze, dimensions.playerRadius, players.length);
+      spawns = choosePlayerSpawns(layout, maze, dimensions.playerRadius, players.length, Math.random, enemySettings);
       enemy = createEnemy({
         layout,
         maze,
@@ -289,7 +335,7 @@ class GameRoom extends Room {
       if (!enemy) throw new Error('The match has no valid mimic spawn.');
     } catch (error) {
       console.error('Could not prepare the maze match.', error);
-      client.send('lobby:error', 'Could not start the maze. Try again.');
+      client?.send('lobby:error', 'Could not start the maze. Try again.');
       return false;
     }
 
@@ -300,6 +346,7 @@ class GameRoom extends Room {
       player.yaw = yaw;
       player.pitch = 0;
       player.stamina = 1;
+      player.caught = false;
       player.stepMode = stepModes.idle;
       player.chaseMusic = false;
       this.matchPlayers.set(player.id, {
@@ -320,6 +367,7 @@ class GameRoom extends Room {
   }
 
   simulate(elapsedMs) {
+    if (this.state.phase !== 'started') return;
     const elapsed = Math.max(0, Math.min(elapsedMs, 50)) / 1000;
     const now = performance.now();
     const players = [];
@@ -357,18 +405,20 @@ class GameRoom extends Room {
   markCaught(player) {
     if (this.matchPlayers.get(player.id)?.player !== player) return;
     this.matchPlayers.delete(player.id);
-    this.voice.clear(player.id);
+    this.voice.retire(player.id);
     player.stepMode = stepModes.idle;
     player.chaseMusic = false;
     player.caught = true;
+    this.endRound(player);
   }
 
   publishLobby() {
     const { phase, players, hostId, lobbyName } = this.state;
-    if (phase === 'waiting' && players.size) {
+    if (phase !== 'closed' && players.size) {
       waitingLobbies.set(this.roomId, {
         id: this.roomId, name: lobbyName, host: players.get(hostId).username,
         count: players.size, capacity: this.maxClients,
+        phase,
         ...(this.state.dev ? { dev: true } : {}),
       });
     } else if (!waitingLobbies.delete(this.roomId)) return;
@@ -378,7 +428,7 @@ class GameRoom extends Room {
   onJoin(client, _options, reservation) {
     const { sub, username } = connectionIdentity(client, reservation);
     const { players } = this.state;
-    if (this.state.phase !== 'waiting') throw new Error('This lobby is no longer waiting.');
+    if (this.state.phase === 'closed') throw new Error('This lobby is closed.');
     if (players.size >= this.maxClients) throw new Error('This lobby is full.');
     if (this.state.dev && !players.size && !isDevAccount(sub)) throw new Error('Developer account required.');
     if (memberships.has(sub)) throw new Error('Your account is already in a lobby or game.');
@@ -388,11 +438,14 @@ class GameRoom extends Room {
       this.state.hostId = client.sessionId;
       this.state.lobbyName = `${username}’s lobby`;
     }
-    players.set(client.sessionId, new Player(client.sessionId, username));
+    const player = new Player(client.sessionId, username);
+    player.caught = this.state.phase !== 'waiting';
+    players.set(client.sessionId, player);
     this.publishLobby();
   }
 
   onLeave(client) {
+    const lastLiving = this.matchPlayers.get(client.sessionId)?.player;
     this.matchPlayers.delete(client.sessionId);
     this.voice.clear(client.sessionId);
     this.lobbyTools?.clear(client);
@@ -400,13 +453,16 @@ class GameRoom extends Room {
     if (memberships.get(sub) === client) memberships.delete(sub);
     const { players } = this.state;
     if (!players.delete(client.sessionId)) return;
-    if (this.state.phase === 'waiting' && client.sessionId === this.state.hostId) {
+    if (client.sessionId === this.state.hostId) {
       this.state.hostId = players.keys().next().value ?? '';
       if (!players.size) {
         this.state.phase = 'closed';
+        this.restartTimer?.clear();
+        this.restartTimer = undefined;
         this.lock();
       }
     }
+    if (lastLiving) this.endRound(lastLiving);
     this.publishLobby();
   }
 }

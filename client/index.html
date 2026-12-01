@@ -32,12 +32,12 @@
       <p id="status" role="status"></p>
       <section id="lobby-browser" class="lobby-panel" aria-labelledby="lobby-browser-title" hidden>
         <header class="lobby-heading">
-          <div class="lobby-title"><h2 id="lobby-browser-title" tabindex="-1">Waiting Lobbies</h2><span id="lobby-count" class="lobby-count" aria-live="polite"></span></div>
+          <div class="lobby-title"><h2 id="lobby-browser-title" tabindex="-1">Lobbies</h2><span id="lobby-count" class="lobby-count" aria-live="polite"></span></div>
           <button id="create-lobby" type="button">Create Lobby</button>
           <button id="create-dev-lobby" type="button" hidden>Create Dev Lobby</button>
         </header>
         <p id="lobby-empty">Loading lobbies…</p>
-        <ul id="lobby-list" aria-label="Waiting lobbies"></ul>
+        <ul id="lobby-list" aria-label="Lobbies"></ul>
       </section>
       <section id="waiting-lobby" class="lobby-panel" aria-labelledby="waiting-title" hidden>
         <header class="lobby-heading">
@@ -45,10 +45,21 @@
         </header>
         <div class="lobby-actions">
           <button id="start-lobby" type="button" hidden>Start Game</button>
+          <label>Round restart
+            <select id="restart-mode">
+              <option value="automatic">Automatic after 10 seconds</option>
+              <option value="manual">Host restarts</option>
+            </select>
+          </label>
           <p id="waiting-message" role="status"></p>
           <button id="leave-lobby" class="secondary" type="button">Leave Lobby</button>
         </div>
         <ul id="lobby-roster" aria-label="Players in this lobby"></ul>
+        <form id="lobby-chat">
+          <input name="message" maxlength="200" aria-label="Lobby chat" placeholder="Chat">
+          <button>Send</button>
+        </form>
+        <ul id="lobby-messages"></ul>
       </section>
       <section id="play" hidden>
         <div class="maze-controls">
@@ -57,16 +68,19 @@
           <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="play">Fullscreen</button>
           <progress id="maze-stamina" max="1" value="1" aria-label="Sprint stamina" hidden></progress>
           <button id="leave-game" class="secondary" type="button">Leave Game</button>
+          <button id="switch-player" type="button" hidden>Switch Player</button>
+          <button id="restart-round" type="button" hidden>Restart Round</button>
+          <p id="spectator-status" role="status" hidden></p>
           <p id="fullscreen-status" role="status"></p>
           <p id="maze-mic-status" role="status"></p>
         </div>
         <p class="maze-instructions">WASD to move, Left Shift to sprint, V to toggle the mic, Escape to release the mouse.</p>
         <div id="scene"></div>
-        <form id="chat">
+        <form id="chat" hidden>
           <input name="message" maxlength="200" aria-label="Chat message" placeholder="Chat">
           <button>Send</button>
         </form>
-        <ul id="messages"></ul>
+        <ul id="messages" hidden></ul>
       </section>
     </main>
     <script type="module" src="/src/main.js"></script>

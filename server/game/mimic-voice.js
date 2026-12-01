@@ -87,6 +87,13 @@ export function installMimicVoice(room) {
 
   return {
     clear,
+    retire(id) {
+      const speaker = speakers.get(id);
+      if (!speaker) return;
+      speaker.enabled = false;
+      speaker.pending = false;
+      speaker.receiver.clear();
+    },
     replay(enemy, now = performance.now()) {
       if (now < nextManualReplay) return;
       let latest;

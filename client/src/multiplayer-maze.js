@@ -44,13 +44,13 @@ function createActor(view, maze, pose, radius) {
   return {
     get position() { return current; },
     update(pose) { target = pose; },
-    render(blend) {
+    render(blend, visible = true) {
       smoothMazePosition(maze, current, target, blend, radius);
       current.yaw += angleDifference(current.yaw, target.yaw) * blend;
       current.pitch += (target.pitch - current.pitch) * blend;
       current.headYaw += angleDifference(current.headYaw, target.headYaw) * blend;
       current.revealed = target.revealed;
-      suit.setPose(current);
+      suit.setPose(visible ? current : null);
     },
     dispose: suit.dispose,
   };
@@ -60,7 +60,7 @@ function editable(target) {
   return target?.isContentEditable || target?.closest?.('input, textarea, select');
 }
 
-export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, sendInput, onCaught, onLockError, onLockAcquired, onReplayStatus }) {
+export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, sendInput, onLockError, onLockAcquired, onReplayStatus }) {
   const maze = createMaze(layout);
   const view = createMazeView(host, maze);
   const { canvas } = view;
@@ -69,7 +69,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   const listeners = new AbortController();
   const cameraPosition = { x: 0, z: 0 };
   const voice = createMultiplayerVoice(room, micButton, micStatus);
-  const music = createMatchMusic(musicTracks);
+  let music = createMatchMusic(musicTracks);
   const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav` });
   let localPlayer;
   let mimic;
@@ -85,17 +85,30 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   let tools;
   let loadingTools;
   let devControls = false;
+  let requestedDev = false;
+  let watchedId;
+  let hasView = false;
+  let round = room.state.round;
+  const panel = host.parentElement;
+  const switchButton = panel.querySelector('#switch-player');
+  const restartButton = panel.querySelector('#restart-round');
+  const spectatorStatus = panel.querySelector('#spectator-status');
+  const chat = panel.querySelector('#chat');
+  const messages = panel.querySelector('#messages');
+  const fullscreen = panel.querySelector('#toggle-fullscreen');
+  const instructions = panel.querySelector('.maze-instructions');
 
   const hasLock = () => document.pointerLockElement === canvas;
   const canPlay = () => localPlayer && !caught && hasLock() && !editable(document.activeElement);
   const playing = () => inputActive && canPlay();
-  const removeDevSnapshots = room.state.dev && room.state.hostId === room.sessionId
+  const removeDevSnapshots = room.state.dev
     ? room.onMessage('dev:snapshot', async data => {
-      devControls = true;
+      if (caught || room.state.hostId !== room.sessionId) return;
       try {
         loadingTools ??= import('./dev/match-tools.js');
         const { attachMatchTools } = await loadingTools;
-        if (disposed) return;
+        if (disposed || caught || room.state.hostId !== room.sessionId) return;
+        devControls = true;
         tools ??= attachMatchTools({ room, host: host.parentElement, maze, voice, getPlayer: () => localPlayer, isPlaying: playing });
         tools.receive(data);
       } catch (error) {
@@ -103,8 +116,9 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       }
     })
     : undefined;
-  const removeReplayStatus = removeDevSnapshots ? room.onMessage('dev:replay-status', onReplayStatus) : undefined;
-  if (removeDevSnapshots) room.send('dev:subscribe');
+  const removeReplayStatus = room.state.dev ? room.onMessage('dev:replay-status', message => {
+    if (!caught) onReplayStatus?.(message);
+  }) : undefined;
 
   function listen(target, event, handler) {
     target.addEventListener(event, handler, { signal: listeners.signal });
@@ -135,7 +149,45 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     enterButton.disabled = !localPlayer;
     staminaBar.value = localPlayer?.stamina ?? 1;
     staminaBar.hidden = !active || staminaBar.value >= 1;
+    micButton.hidden = micStatus.hidden = fullscreen.hidden = instructions.hidden = !localPlayer || caught;
+    chat.hidden = messages.hidden = !localPlayer || !caught;
+    const over = room.state.phase === 'round-over';
+    switchButton.hidden = !caught || over || survivors().length < 2;
+    restartButton.hidden = !over || room.state.hostId !== room.sessionId ||
+      (room.state.restartMode === 'automatic' && !room.state.restartFailed);
+    spectatorStatus.hidden = !caught;
+    const watching = room.state.players?.get(watchedId);
+    const label = over ? (room.state.restartFailed ? 'Round Over. The host can retry the restart.'
+      : room.state.restartSeconds > 0 ? `Round Over. Restarting in ${room.state.restartSeconds}s.` : 'Round Over')
+      : watching ? `Spectating ${watching.username}` : 'Spectating';
+    if (spectatorStatus.textContent !== label) spectatorStatus.textContent = label;
   }
+
+  function survivors() {
+    return [...(room.state.players?.values() ?? [])].filter(player => !player.caught);
+  }
+
+  function snapCamera(player) {
+    if (!player) return;
+    cameraPosition.x = player.x;
+    cameraPosition.z = player.z;
+    yaw = angleDifference(0, player.yaw);
+    pitch = player.pitch;
+    hasView = true;
+  }
+
+  function watch(player) {
+    watchedId = player?.id;
+    snapCamera(player);
+  }
+
+  listen(switchButton, 'click', () => {
+    if (!caught || room.state.phase !== 'started') return;
+    const players = survivors();
+    watch(players[(players.findIndex(player => player.id === watchedId) + 1) % players.length]);
+    updateControls();
+  });
+  listen(restartButton, 'click', () => room.send('round:restart'));
 
   function stopPlaying() {
     clearInput();
@@ -147,6 +199,12 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     const players = state?.players;
     const local = players?.get(room.sessionId);
     if (!local) return;
+    if (round !== state.round) {
+      round = state.round;
+      watchedId = undefined;
+      messages.replaceChildren();
+      chat.reset();
+    }
     if (spawnRevision !== state.spawnRevision) {
       spawnRevision = state.spawnRevision;
       footsteps.reset();
@@ -156,24 +214,32 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       mimic?.dispose();
       mimic = undefined;
     }
-    if (!localPlayer) {
-      cameraPosition.x = local.x;
-      cameraPosition.z = local.z;
-      yaw = angleDifference(0, local.yaw);
-      pitch = local.pitch;
-    }
+    if (!localPlayer && !local.caught) snapCamera(local);
     localPlayer = local;
 
     if (local.caught && !caught) {
       caught = true;
       music.dispose();
-      footsteps.dispose();
+      footsteps.reset();
       voice.turnOff();
+      tools?.dispose();
+      tools = undefined;
+      devControls = requestedDev = false;
       stopPlaying();
-      queueMicrotask(() => {
-        if (!disposed) onCaught?.();
-      });
-      return;
+      if (state.phase === 'round-over') snapCamera(state.finalView);
+      else watch(survivors()[0]);
+    } else if (!local.caught && caught) {
+      caught = false;
+      music = createMatchMusic(musicTracks);
+      snapCamera(local);
+    }
+    if (caught && state.phase === 'started' && (!players.has(watchedId) || players.get(watchedId).caught)) {
+      watch(survivors()[0]);
+    }
+    if (caught && state.phase === 'round-over' && !hasView) snapCamera(state.finalView);
+    if (!caught && state.dev && state.hostId === room.sessionId && !requestedDev) {
+      requestedDev = true;
+      room.send('dev:subscribe');
     }
 
     music.setChasing(local.chaseMusic === true);
@@ -298,13 +364,21 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       if (!localPlayer) return;
 
       const blend = 1 - Math.exp(-22 * elapsed);
-      for (const actor of actors.values()) actor.render(blend);
+      for (const [id, actor] of actors) actor.render(blend, !caught || id !== watchedId);
       mimic?.render(blend);
-      smoothMazePosition(maze, cameraPosition, localPlayer, blend, dimensions.playerRadius);
+      if (!caught) smoothMazePosition(maze, cameraPosition, localPlayer, blend, dimensions.playerRadius);
+      else if (room.state.phase === 'started') {
+        const target = room.state.players.get(watchedId);
+        if (target && !target.caught) {
+          smoothMazePosition(maze, cameraPosition, target, blend, dimensions.playerRadius);
+          yaw += angleDifference(yaw, target.yaw) * blend;
+          pitch += (target.pitch - pitch) * blend;
+        }
+      }
       const source = mimic?.position;
       const listener = { player: cameraPosition, yaw, pitch };
       const spatialSource = enemy => enemy && { enemy, occluded: !maze.hasClearSegment(cameraPosition, enemy) };
-      voice.update(elapsed, playing(), source && { ...listener, ...spatialSource(source) },
+      voice.update(elapsed, playing(), !caught && source && { ...listener, ...spatialSource(source) },
         caught ? undefined : listener, id => spatialSource(actors.get(id)?.position));
       if (!caught) {
         const state = room.state;

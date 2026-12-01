@@ -1,7 +1,7 @@
 const consentedClose = 4000;
 const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
 
-export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, timing = {} }) {
+export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, onWaitingChat, timing = {} }) {
   const {
     leaveTimeoutMs = 1500,
     recoveryTimeoutMs = 10000,
@@ -21,6 +21,8 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   const start = find('start-lobby');
   const leave = find('leave-lobby');
   const roster = find('lobby-roster');
+  const restartMode = find('restart-mode');
+  const lobbyChat = find('lobby-chat');
   const rows = new Map();
   let directory;
   let room;
@@ -71,21 +73,23 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
         rows.set(lobby.id, row);
       }
       const full = lobby.count >= lobby.capacity;
-      setText(row.name, lobby.dev ? `[Dev] ${lobby.name}` : lobby.name);
+      const phase = lobby.phase === 'started' ? ' · In Progress' : lobby.phase === 'round-over' ? ' · Round Over' : '';
+      setText(row.name, `${lobby.dev ? '[Dev] ' : ''}${lobby.name}${phase}`);
       setText(row.host, `Host: ${lobby.host}`);
       setText(row.occupancy, `${lobby.count}/${lobby.capacity}`);
-      setText(row.join, full ? 'Full' : 'Join');
-      row.join.setAttribute('aria-label', `${full ? 'Full' : 'Join'}: ${lobby.name}`);
+      const action = full ? 'Full' : phase ? 'Spectate' : 'Join';
+      setText(row.join, action);
+      row.join.setAttribute('aria-label', `${action}: ${lobby.name}`);
       row.join.disabled = full;
     }
     setText(count, String(lobbies.length));
     empty.hidden = lobbies.length > 0;
-    setText(empty, 'No lobbies are waiting');
+    setText(empty, 'No lobbies available');
   }
 
   function renderRoom(active, state) {
     if (room !== active || leaving || !state?.players?.has(active.sessionId)) return;
-    if (state.phase === 'started') {
+    if (state.phase === 'started' || state.phase === 'round-over') {
       if (started) return;
       started = true;
       waiting.hidden = true;
@@ -100,6 +104,10 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     setText(waitingTitle, state.dev ? `[Dev] ${state.lobbyName}` : state.lobbyName);
     setText(find('waiting-count'), `${state.players.size}/${state.capacity}`);
     const isHost = state.hostId === active.sessionId;
+    if (restartMode) {
+      restartMode.value = state.restartMode ?? 'automatic';
+      restartMode.disabled = !isHost;
+    }
     start.hidden = !isHost;
     const message = find('waiting-message');
     message.hidden = isHost;
@@ -142,9 +150,12 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
       started = false;
       start.disabled = false;
       joined.onMessage('lobby:error', message => {
-        if (room !== joined || started) return;
+        if (room !== joined) return;
         start.disabled = false;
         status.textContent = message;
+      });
+      if (onWaitingChat) joined.onMessage('chat', message => {
+        if (room === joined && !started) onWaitingChat(message);
       });
       joined.onLeave(code => finishRoomLeave(joined, code));
       joined.onStateChange(state => renderRoom(joined, state));
@@ -331,7 +342,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
       }
       if (leaving === exit) {
         onAccount();
-        status.textContent = `${exit.message} Connect to reopen Waiting Lobbies.`;
+        status.textContent = `${exit.message} Connect to reopen the lobby list.`;
       }
       return false;
     })().finally(() => { exit.recovery = undefined; });
@@ -340,6 +351,13 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
 
   create.addEventListener('click', () => enter(() => client.create('game')));
   createDev?.addEventListener('click', () => enter(() => client.create('game', { dev: true })));
+  restartMode?.addEventListener('change', () => room?.send('lobby:restart-mode', restartMode.value));
+  lobbyChat?.addEventListener('submit', event => {
+    event.preventDefault();
+    const input = lobbyChat.elements.message;
+    if (room && !started && input.value.trim()) room.send('chat', { message: input.value });
+    input.value = '';
+  });
   start.addEventListener('click', () => {
     if (!room || leaving || start.disabled) return;
     start.disabled = true;
