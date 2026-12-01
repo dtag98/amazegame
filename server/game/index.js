@@ -13,6 +13,7 @@ import { choosePlayerSpawns } from '../../shared/maze/spawn.js';
 import { createSprint } from '../../shared/maze/sprint.js';
 import { stepPlayer } from '../../shared/maze/player-motion.js';
 import { createEnemy, enemySettings } from '../../shared/maze/enemy.js';
+import { createRoundProgression, progressionSettings } from '../../shared/maze/round-progression.js';
 import { stepModes } from '../../shared/maze/movement-audio.js';
 import { installMimicVoice } from './mimic-voice.js';
 import { installLobbyTools, isDevAccount } from './dev/lobby-tools.js';
@@ -202,12 +203,13 @@ class Player extends Schema {
     this.stamina = 1;
     this.caught = false;
     this.stepMode = stepModes.idle;
+    this.stepSpeed = 0;
     this.chaseMusic = false;
   }
 }
 defineTypes(Player, {
   id: 'string', username: 'string', x: 'number', y: 'number', z: 'number',
-  yaw: 'number', pitch: 'number', stamina: 'number', caught: 'boolean', stepMode: 'uint8', chaseMusic: 'boolean',
+  yaw: 'number', pitch: 'number', stamina: 'number', caught: 'boolean', stepMode: 'uint8', stepSpeed: 'number', chaseMusic: 'boolean',
   capture: Capture,
 });
 
@@ -224,10 +226,11 @@ class Mimic extends Schema {
     this.lookPitch = enemy.lookPitch;
     this.revealed = enemy.state === 'chasing' || enemy.state === 'searching';
     this.stepMode = stepMode;
+    this.stepSpeed = Math.round(enemy.movementSpeed * 10) / 10;
   }
 }
 defineTypes(Mimic, {
-  x: 'number', z: 'number', yaw: 'number', lookPitch: 'number', revealed: 'boolean', stepMode: 'uint8',
+  x: 'number', z: 'number', yaw: 'number', lookPitch: 'number', revealed: 'boolean', stepMode: 'uint8', stepSpeed: 'number',
 });
 class GameState extends Schema {
   constructor(capacity, dev) {
@@ -241,6 +244,11 @@ class GameState extends Schema {
     this.round = 0;
     this.restartSeconds = 0;
     this.restartFailed = false;
+    this.winnerName = '';
+    this.lms = false;
+    this.lmsSeconds = 0;
+    this.stepRange = 1;
+    this.stepGain = 1;
     if (dev) this.dev = true;
   }
 }
@@ -248,7 +256,7 @@ defineTypes(GameState, {
   players: { map: Player }, phase: 'string', lobbyName: 'string', hostId: 'string', capacity: 'number',
   mimic: Mimic, dev: 'boolean', spawnRevision: 'number',
   restartMode: 'string', round: 'number', restartSeconds: 'number', restartFailed: 'boolean',
-  finalView: Player,
+  finalView: Player, winnerName: 'string', lms: 'boolean', lmsSeconds: 'number', stepRange: 'number', stepGain: 'number',
 });
 class GameRoom extends Room {
   static onAuth = matchmakingAuth;
@@ -314,9 +322,21 @@ class GameRoom extends Room {
     this.state.round++;
     this.state.spawnRevision = (this.state.spawnRevision ?? 0) + 1;
     this.voice.resetRound();
+    const now = performance.now();
+    this.progression = createRoundProgression(players.length, now);
+    this.updateProgression(now);
     this.state.phase = 'started';
     this.publishLobby();
     if (this.state.round === 1) this.setSimulationInterval(elapsedMs => this.simulate(elapsedMs), simulationInterval);
+  }
+
+  updateProgression(now) {
+    this.pace = this.progression.update(now, [...this.matchPlayers.values()].map(({ player }) => player));
+    this.state.winnerName = this.pace.winner?.name ?? '';
+    this.state.lms = this.pace.lms;
+    this.state.lmsSeconds = Math.floor(this.pace.secondsInLms);
+    this.state.stepRange = this.pace.stepRange;
+    this.state.stepGain = this.pace.stepGain;
   }
 
   endRound(player) {
@@ -350,6 +370,7 @@ class GameRoom extends Room {
         players: spawns.map(({ position }) => position),
         onCapture: (player, pose) => this.markCaught(player, pose),
         canOccupyBody: (x, z) => this.clearOfPlayers(x, z, enemySettings.radius),
+        getProgression: () => this.pace,
       });
       if (!enemy) throw new Error('The match has no valid mimic spawn.');
     } catch (error) {
@@ -368,6 +389,7 @@ class GameRoom extends Room {
       player.capture = undefined;
       player.caught = false;
       player.stepMode = stepModes.idle;
+      player.stepSpeed = 0;
       player.chaseMusic = false;
       this.matchPlayers.set(player.id, {
         player, sprint: createSprint(), input: { ...idleInput, yaw, pitch: 0 },
@@ -390,6 +412,7 @@ class GameRoom extends Room {
     if (this.state.phase !== 'started') return;
     const elapsed = Math.max(0, Math.min(elapsedMs, 50)) / 1000;
     const now = performance.now();
+    this.updateProgression(now);
     const players = [];
     for (const controls of this.matchPlayers.values()) {
       const { player, sprint, input, expiresAt } = controls;
@@ -399,10 +422,11 @@ class GameRoom extends Room {
       const { x, z } = player;
       const sprinted = stepPlayer(maze, player, sprint, elapsed, { forward, strafe, sprintHeld, yaw: player.yaw },
         (nx, nz) => this.clearOfPlayers(nx, nz, dimensions.playerRadius, player) &&
-          !circlesOverlap(nx, nz, dimensions.playerRadius, this.enemy.position, enemySettings.radius));
+          !circlesOverlap(nx, nz, dimensions.playerRadius, this.enemy.position, enemySettings.radius), this.pace.multiplier);
       const moved = x !== player.x || z !== player.z;
       player.stamina = sprint.fraction;
       player.stepMode = moved ? (sprinted ? stepModes.fast : stepModes.walk) : stepModes.idle;
+      player.stepSpeed = elapsed > 0 ? Math.round(10 * Math.hypot(player.x - x, player.z - z) / elapsed) / 10 : 0;
       controls.observed = { yaw: player.yaw, forward: moved ? forward : 0, strafe: moved ? strafe : 0, sprinted };
       players.push(player);
     }
@@ -414,11 +438,14 @@ class GameRoom extends Room {
     const { x, z } = this.enemy.position;
     this.enemy.update(elapsed, players, 0, null, voice, player => this.matchPlayers.get(player.id)?.observed);
     const chaseTarget = this.enemy.chaseTarget;
-    for (const { player } of this.matchPlayers.values()) player.chaseMusic = player === chaseTarget;
+    for (const { player } of this.matchPlayers.values()) {
+      const range = player.chaseMusic ? progressionSettings.music.exit : progressionSettings.music.entry;
+      player.chaseMusic = player === chaseTarget && Math.hypot(player.x - this.enemy.position.x, player.z - this.enemy.position.z) <= range;
+    }
     const mimicMoved = x !== this.enemy.position.x || z !== this.enemy.position.z;
     const mimicStep = mimicMoved ? (this.enemy.state === 'chasing' ? stepModes.fast : stepModes.walk) : stepModes.idle;
     this.state.mimic.updateFrom(this.enemy, mimicStep);
-    this.voice.update(this.enemy, now);
+    if (!this.pace.lms) this.voice.update(this.enemy, now);
     this.lobbyTools?.update(this.enemy, now);
   }
 
@@ -427,9 +454,13 @@ class GameRoom extends Room {
     this.matchPlayers.delete(player.id);
     this.voice.retire(player.id);
     player.stepMode = stepModes.idle;
+    player.stepSpeed = 0;
     player.chaseMusic = false;
     if (pose) player.capture = new Capture(this.state.round, player, pose);
     player.caught = true;
+    const now = performance.now();
+    this.progression.captured(now);
+    this.updateProgression(now);
     this.endRound(player);
   }
 
@@ -483,7 +514,10 @@ class GameRoom extends Room {
         this.lock();
       }
     }
-    if (lastLiving) this.endRound(lastLiving);
+    if (lastLiving) {
+      this.updateProgression(performance.now());
+      this.endRound(lastLiving);
+    }
     this.publishLobby();
   }
 }

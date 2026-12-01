@@ -2,7 +2,7 @@ import { createMazeView } from '../Game stuff/maze-view.js';
 import { enemySettings } from '../../shared/maze/enemy.js';
 import { layout } from '../../shared/maze/layout.js';
 import { createMaze, dimensions } from '../../shared/maze/maze.js';
-import { stepModes } from '../../shared/maze/movement-audio.js';
+import { mimicFootstepRange, stepModes } from '../../shared/maze/movement-audio.js';
 import { createCapturePresentation } from './capture-presentation.js';
 import { createCapturePunch } from './capture-punch.js';
 import { createCaptureTransition } from './capture-transition.js';
@@ -54,6 +54,7 @@ function createActor(view, maze, pose, radius, mimic = false) {
       current.yaw += angleDifference(current.yaw, target.yaw) * blend;
       current.pitch += (target.pitch - current.pitch) * blend;
       current.stepMode = target.stepMode;
+      current.stepSpeed = target.stepSpeed;
       motion.dx = current.x - x;
       motion.dz = current.z - z;
       motion.elapsed = elapsed;
@@ -111,6 +112,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   const switchButton = panel.querySelector('#switch-player');
   const restartButton = panel.querySelector('#restart-round');
   const spectatorStatus = panel.querySelector('#spectator-status');
+  const roundResult = panel.querySelector('#round-result');
   const chat = panel.querySelector('#chat');
   const messages = panel.querySelector('#messages');
   const fullscreen = panel.querySelector('#toggle-fullscreen');
@@ -211,6 +213,10 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       : room.state.restartSeconds > 0 ? `Round Over. Restarting in ${room.state.restartSeconds}s.` : 'Round Over')
       : watching ? `Spectating ${watching.username}` : 'Spectating';
     if (spectatorStatus.textContent !== label) spectatorStatus.textContent = label;
+    const { winnerName, lms, lmsSeconds } = room.state;
+    roundResult.hidden = !winnerName;
+    const result = winnerName ? `${winnerName} wins${lms ? ` · Last Man Standing ${lmsSeconds}s` : ''}` : '';
+    if (roundResult.textContent !== result) roundResult.textContent = result;
   }
 
   function survivors() {
@@ -344,6 +350,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       const pose = {
         x: player.x, z: player.z, yaw: player.yaw + Math.PI, pitch: -player.pitch,
         stepMode: player.stepMode ?? stepModes.idle,
+        stepSpeed: player.stepSpeed,
       };
       const actor = actors.get(id);
       if (actor) actor.update(pose);
@@ -357,8 +364,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     }
 
     if (state.mimic) {
-      const { x, z, yaw, lookPitch, stepMode } = state.mimic;
-      const pose = { x, z, yaw, pitch: lookPitch, stepMode: stepMode ?? stepModes.idle };
+      const { x, z, yaw, lookPitch, stepMode, stepSpeed } = state.mimic;
+      const pose = { x, z, yaw, pitch: lookPitch, stepMode: stepMode ?? stepModes.idle, stepSpeed };
       if (mimic) mimic.update(pose);
       else mimic = createActor(view, maze, pose, enemySettings.radius, true);
     } else if (mimic) {
@@ -514,18 +521,22 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     if (!perspective) return;
 
     const beats = new Map();
-    beats.set(perspective.id, footsteps.update(perspective.id, elapsed, perspective.stepMode ?? stepModes.idle));
+    beats.set(perspective.id, footsteps.update(perspective.id, elapsed, perspective.stepMode ?? stepModes.idle,
+      { speed: perspective.stepSpeed }));
     for (const [id, actor] of actors) {
       if (id === perspective.id) continue;
       const beat = footsteps.update(id, elapsed, actor.position.stepMode, {
         pose: { ...listener, ...spatialSource(actor.position) },
+        speed: actor.position.stepSpeed,
       });
       beats.set(id, beat);
     }
     if (source) {
       const beat = footsteps.update(mimicFootstepId, elapsed, source.stepMode, {
-        pose: { ...listener, ...spatialSource(source) },
+        pose: { ...listener, ...spatialSource(source), range: mimicFootstepRange * (state.stepRange ?? 1) },
         mimic: true,
+        speed: source.stepSpeed,
+        peakGain: state.stepGain ?? 1,
       });
       beats.set(mimicFootstepId, beat);
     }
