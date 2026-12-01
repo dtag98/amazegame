@@ -48,6 +48,56 @@ test('live voice validates frames and excludes the speaker, distant listeners, a
   assert.equal(guest.frames.length, 1);
 });
 
+test('spectators receive the watched player’s voice feed and lose it when they switch or the target dies', () => {
+  const handlers = new Map();
+  const active = new Map();
+  const players = new Map();
+  const makeClient = (id, x, caught = false) => {
+    const player = { x, z: 0, caught };
+    players.set(id, player);
+    if (!caught) active.set(id, { player });
+    const messages = [];
+    const send = (type, data) => messages.push([type, data]);
+    return { sessionId: id, messages, send, sendBytes: send };
+  };
+  const talker = makeClient('talker', 0);
+  const target = makeClient('target', 4);
+  const far = makeClient('far', 40);
+  const spectator = makeClient('spectator', 80, true);
+  const room = { clients: [talker, target, far, spectator], matchPlayers: active,
+    state: { phase: 'started', players }, onMessage: (type, handler) => handlers.set(type, handler) };
+  const voice = installMimicVoice(room);
+  const send = (client, type, data) => handlers.get(type)(client, data);
+  const watch = (client, target, request) => send(client, 'voice:watch', { request, target });
+  const live = client => client.messages.filter(([type]) => type === 'voice:live').map(([, bytes]) => readLiveFrame(bytes).id);
+  const samples = new Uint8Array(liveFrameBytes).fill(161);
+
+  watch(target, 'talker', 1);
+  assert.deepEqual(target.messages.at(-1), ['voice:watched', { request: 1, target: null }]);
+  watch(spectator, 'missing', 1);
+  assert.deepEqual(spectator.messages.at(-1), ['voice:watched', { request: 1, target: null }]);
+  watch(spectator, 'target', 2);
+  assert.deepEqual(spectator.messages.at(-1), ['voice:watched', { request: 2, target: 'target' }]);
+  send(talker, 'voice:mic', true);
+  send(talker, 'voice:live', samples);
+  send(target, 'voice:mic', true);
+  send(target, 'voice:live', samples);
+  assert.deepEqual(live(spectator), ['talker']);
+
+  send(talker, 'voice:onset');
+  sendVoiceClip(samples, chunk => send(talker, 'voice:clip', chunk));
+  assert.match(voice.replay({ position: { x: 1, z: 0 } }), /Forced/);
+  assert.ok(spectator.messages.some(([type]) => type === 'voice:play'));
+  watch(spectator, 'far', 3);
+  send(talker, 'voice:live', samples);
+  assert.deepEqual(live(spectator), ['talker']);
+  watch(spectator, 'target', 4);
+  active.delete('target');
+  voice.retire('target');
+  send(talker, 'voice:live', samples);
+  assert.deepEqual(live(spectator), ['talker']);
+});
+
 test('a match uses authoritative sound positions and sends one mimic clip only to nearby players', () => {
   const handlers = new Map();
   const members = new Map();

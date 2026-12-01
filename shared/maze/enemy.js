@@ -195,7 +195,7 @@ export function createEnemy({
   let distanceSource = null;
   let yaw = 0;
   let pitch = 0;
-  let headYaw = 0;
+  let voiceYaw = 0;
   let voiceAttention = 0;
   let lastHeard = null;
   let override = null;
@@ -297,7 +297,7 @@ export function createEnemy({
     const prior = state;
     state = next;
     reason = why;
-    headYaw = 0;
+    voiceYaw = 0;
     voiceAttention = 0;
     lastHeard = null;
     action = null;
@@ -835,7 +835,7 @@ export function createEnemy({
       desired = Math.max(-yawLimit, Math.min(yawLimit, relative)) - gaze.yaw;
     }
     const limit = turnSpeed * elapsed;
-    headYaw += Math.max(-limit, Math.min(limit, desired - headYaw));
+    voiceYaw += Math.max(-limit, Math.min(limit, desired - voiceYaw));
     return heard;
   }
 
@@ -898,9 +898,9 @@ export function createEnemy({
       return disguised() ? (override?.action ?? action?.name ?? previousAction) : null;
     },
     get yaw() { return yaw; },
+    get facingYaw() { return Math.atan2(Math.sin(yaw + gaze.yaw + voiceYaw), Math.cos(yaw + gaze.yaw + voiceYaw)); },
     get pitch() { return pitch; },
     get lookPitch() { return pitch + gaze.pitch; },
-    get headYaw() { return gaze.yaw + headYaw; },
     get frozen() { return frozen; },
     canHear,
     get caught() { return caught; },
@@ -945,7 +945,7 @@ export function createEnemy({
         patterns: motion.detect(position).patterns,
         reason,
         moveHeading,
-        lookHeading: yaw + gaze.yaw + headYaw,
+        lookHeading: this.facingYaw,
         glanceReason: gaze.reason,
         blocked,
         frozen,
