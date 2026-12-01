@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Client } from 'colyseus.js';
 import { createExplorationSuit } from './exploration-suit.js';
 import { createGameSession } from './game-session.js';
+import { createLobbyFlow } from './lobbies.js';
 import './style.css';
 
 const status = document.querySelector('#status');
@@ -12,15 +13,11 @@ const connectButton = document.querySelector('#connect-game');
 const logoutButton = document.querySelector('#logout');
 const playArea = document.querySelector('#play');
 let csrf = '';
-let scene, camera, renderer, avatar;
+let scene, camera, renderer, avatar, floor;
 let stopPlayerSync;
 const playerHeight = 1.8;
 const remoteAvatars = new Map();
 const gameSession = createGameSession({
-  joinRoom: () => {
-    const client = new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`);
-    return client.joinOrCreate('game');
-  },
   onChat: message => { const li = document.createElement('li'); li.textContent = `${message.username}: ${message.message}`; document.querySelector('#messages').append(li); },
   onRoom: joinedRoom => {
     accountArea.hidden = true;
@@ -58,8 +55,28 @@ const gameSession = createGameSession({
     syncPlayers(joinedRoom.state);
   },
 });
+const lobbyFlow = createLobbyFlow({
+  client: new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`),
+  status,
+  onAccount: () => {
+    if (!logoutButton.hidden) accountArea.hidden = false;
+  },
+  onStart: room => {
+    gameSession.start(true, room).catch(() => {
+      lobbyFlow.close();
+      clearGameView();
+      gameSession.disconnect({ leave: false });
+      accountArea.hidden = false;
+      status.textContent = 'Could not display the game. Connect to try again.';
+    });
+  },
+  onGameClosed: () => {
+    clearGameView();
+    gameSession.disconnect({ leave: false });
+  },
+});
 const keys = new Set();
-let animationActive = false;
+let animationFrame;
 let lastMoveSent = 0;
 const handleKeyDown = event => { if (!['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) keys.add(event.key.toLowerCase()); };
 const handleKeyUp = event => keys.delete(event.key.toLowerCase());
@@ -121,31 +138,27 @@ function showSignedIn(user) {
   playArea.hidden = true;
   logoutButton.hidden = false;
   connectButton.disabled = false;
-  connectButton.textContent = 'Connect to game';
+  connectButton.textContent = 'Connect to Game';
   welcome.textContent = `Welcome, ${user.username}`;
   status.textContent = 'You are signed in. Connect to the game when you are ready.';
 }
-async function startGame() {
+async function openLobbyBrowser() {
   connectButton.disabled = true;
   connectButton.textContent = 'Connecting…';
-  status.textContent = 'Connecting to the game…';
+  status.textContent = 'Opening the lobby browser…';
   try {
-    await gameSession.start(true);
-    if (!gameSession.connected) throw new Error('The server did not establish a game session.');
-    accountArea.hidden = true;
-    playArea.hidden = false;
-    status.textContent = '';
-  } catch (error) {
-    const reason = error instanceof Error && error.message ? ` ${error.message}` : ' Please try again.';
-    returnToGameLobby(`Could not connect to the game.${reason} You are still signed in; you can retry.`);
-  } finally {
-    if (!accountArea.hidden) {
-      connectButton.disabled = false;
-      connectButton.textContent = 'Try again';
+    if (await lobbyFlow.open() && !logoutButton.hidden) {
+      accountArea.hidden = true;
+      status.textContent = '';
     }
+  } catch {
+    if (!logoutButton.hidden) status.textContent = 'Could not open the lobby browser. Try again.';
+  } finally {
+    connectButton.disabled = false;
+    connectButton.textContent = 'Connect to Game';
   }
 }
-connectButton.addEventListener('click', startGame);
+connectButton.addEventListener('click', openLobbyBrowser);
 function setupScene() {
   const host = document.querySelector('#scene');
   scene = new THREE.Scene();
@@ -157,7 +170,7 @@ function setupScene() {
   renderer.setSize(host.clientWidth, 360);
   host.replaceChildren(renderer.domElement);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x334466, 2));
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x34543d }));
+  floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x34543d }));
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
   avatar = createExplorationSuit({ height: playerHeight });
@@ -168,11 +181,9 @@ function setupScene() {
   window.addEventListener('keydown', handleKeyDown);
   window.addEventListener('keyup', handleKeyUp);
   window.addEventListener('blur', clearKeys);
-  animationActive = true;
   const clock = new THREE.Clock();
   function animate() {
-    if (!animationActive) return;
-    requestAnimationFrame(animate);
+    animationFrame = requestAnimationFrame(animate);
     const delta = Math.min(clock.getDelta(), 0.05);
     let dx = Number(keys.has('d')) - Number(keys.has('a'));
     let dz = Number(keys.has('s')) - Number(keys.has('w'));
@@ -196,7 +207,9 @@ function setupScene() {
 }
 document.querySelector('#chat').addEventListener('submit', event => { event.preventDefault(); const input = event.currentTarget.elements.message; gameSession.sendChat(input.value); input.value = ''; });
 function clearGameView() {
-  animationActive = false;
+  playArea.hidden = true;
+  cancelAnimationFrame(animationFrame);
+  animationFrame = undefined;
   stopPlayerSync?.();
   stopPlayerSync = undefined;
   keys.clear();
@@ -208,27 +221,23 @@ function clearGameView() {
   for (const suit of remoteAvatars.values()) suit.dispose();
   remoteAvatars.clear();
   avatar?.dispose();
+  floor?.geometry.dispose();
+  floor?.material.dispose();
   renderer?.dispose();
   renderer = undefined;
   avatar = undefined;
-}
-function returnToGameLobby(message) {
-  clearGameView();
-  gameSession.disconnect();
-  authArea.hidden = true;
-  accountArea.hidden = false;
-  playArea.hidden = true;
-  logoutButton.hidden = false;
-  connectButton.disabled = false;
-  connectButton.textContent = 'Try again';
-  status.textContent = message;
+  floor = undefined;
 }
 logoutButton.addEventListener('click', async () => {
-  try { await request('logout', {}); } catch {}
+  lobbyFlow.close();
   clearGameView();
-  gameSession.disconnect();
+  gameSession.disconnect({ leave: false });
+  logoutButton.disabled = true;
+  try { await request('logout', {}); } catch {}
+  lobbyFlow.close();
   accountArea.hidden = true;
   logoutButton.hidden = true;
+  logoutButton.disabled = false;
   playArea.hidden = true;
   authArea.hidden = false;
   status.textContent = 'Signed out';

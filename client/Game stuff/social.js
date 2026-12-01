@@ -1,5 +1,6 @@
 import { keepsSeparation, sampleRange } from './mimic-actions.js';
 import { distanceBetween } from './navigation.js';
+import { createKeyboardGesture, keyboardSettings, movementVector } from './keyboard-motion.js';
 
 export const socialSettings = Object.freeze({
   enabled: true,
@@ -8,12 +9,15 @@ export const socialSettings = Object.freeze({
   minMotion: 0.035, reversals: 2, approachDistance: 0.65,
   stopTime: 0.3, circleAngle: 0.75, circleRadiusVariation: 0.85,
   cooldown: 0.5,
-  repetitions: [2, 4], step: [0.25, 0.65], pause: [0.08, 0.22],
+  repetitions: [2, 4], pause: [0.08, 0.22],
+  keyboard: keyboardSettings,
+  circle: { angleVariation: 0.18, radiusVariation: 0.2, correctionChance: 0.35, correctionSpeed: 0.65 },
   retreat: [0.9, 1.7], sprintRetreat: [2.8, 4.6], arc: [0.6, 1.25], angle: [0.13, 0.28],
   peekRange: 3, peekSteps: [0.6, 0.9, 1.2],
   actions: {
     'w-s-spam': { duration: [0.9, 2] },
     'a-d-spam': { duration: [0.9, 2] },
+    'wasd-spam': { duration: [0.9, 2] },
     circling: { duration: [1, 2.2] },
     spinning: { duration: [0.65, 1.1] },
     nodding: { duration: [0.7, 1.4] },
@@ -64,7 +68,7 @@ export function createMotionHistory(settings) {
       if (countReversals('forward') >= settings.reversals) patterns.push('forward/backward');
       const first = samples[0];
       const last = samples.at(-1);
-      if (!first || first === last) return { patterns, copy: [] };
+      if (!first || first === last) return { patterns };
 
       const radii = samples.map(point => distanceBetween(point, center));
       if (radii[0] - radii.at(-1) >= settings.approachDistance) patterns.push('approaching');
@@ -86,16 +90,21 @@ export function createMotionHistory(settings) {
       const moving = sample => Math.hypot(sample.forward, sample.side) >= settings.minMotion;
       const lastMovement = samples.findLast(moving);
       if (lastMovement && last.time - lastMovement.time >= settings.stopTime) patterns.push('stopped');
-      const recent = samples.filter(sample => sample.time > last.time - settings.copyTime);
-      return { patterns, copy: recent.some(moving) ? recent : [] };
+      return { patterns };
     },
   };
 }
 
-export function createSocialAction({ name, maze, navigation, position, player, copy, settings, random }) {
+export function socialTravelTime(position, route, speed) {
+  return route.reduce((time, beat, index) =>
+    time + distanceBetween(route[index - 1]?.point ?? position, beat.point) / (beat.speed ?? speed) + beat.pause, 0);
+}
+
+export function createSocialAction({ name, maze, navigation, position, player, copy, settings, random, probe = false }) {
   const social = settings.social;
   const duration = sampleRange(social.actions[name].duration, random);
-  const repetitions = Math.floor(sampleRange([social.repetitions[0], social.repetitions[1] + 1], random));
+  const repetitions = probe ? social.repetitions[0] :
+    Math.floor(sampleRange([social.repetitions[0], social.repetitions[1] + 1], random));
   const amplitude = sampleRange(social.angle, random);
   const direction = random() < 0.5 ? -1 : 1;
   const length = distanceBetween(position, player);
@@ -109,42 +118,62 @@ export function createSocialAction({ name, maze, navigation, position, player, c
   const clear = (from, to) => maze.hasClearSegment(from, to, settings.radius) &&
     keepsSeparation(from, to, player, settings.separation);
   const isClear = points => points.every((point, i) => clear(points[i - 1] ?? position, point));
+  if (['w-s-spam', 'a-d-spam', 'wasd-spam', 'copying'].includes(name)) {
+    const keyboard = createKeyboardGesture(name, copy, Math.atan2(-forward.x, -forward.z),
+      direction, repetitions, settings.walkSpeed, social.keyboard, random);
+    if (!keyboard) return null;
+    let previous = position;
+    let hasMotion = false;
+    const route = keyboard.steps.map(({ forward, strafe, duration }) => {
+      const vector = movementVector(forward, strafe, keyboard.yaw);
+      const distance = (forward || strafe) ? keyboard.speed * duration : 0;
+      const endpoint = amount => ({ x: previous.x + vector.x * amount, z: previous.z + vector.z * amount });
+      let safeDistance = distance;
+      if (distance && !clear(previous, endpoint(distance))) {
+        let low = 0;
+        let high = distance;
+        while (high - low > 0.001) {
+          const step = (high + low) / 2;
+          if (clear(previous, endpoint(step))) low = step;
+          else high = step;
+        }
+        safeDistance = low;
+      }
+      const point = endpoint(safeDistance);
+      previous = point;
+      hasMotion ||= safeDistance > 0.001;
+      return { point, duration };
+    });
+    if (!hasMotion) return null;
+    return {
+      name, social: true, keyboard: true, route, speed: keyboard.speed, bodyYaw: keyboard.yaw + Math.PI,
+      remaining: route.reduce((total, beat) => total + beat.duration, 0),
+    };
+  }
   let points = [];
   let speed = settings.walkSpeed;
-  let oscillating = false;
+  let correctionLeg = -1;
 
   switch (name) {
-    case 'w-s-spam':
-    case 'a-d-spam': {
-      const axial = name === 'w-s-spam';
-      for (let i = 0; i < repetitions * 2; i++) {
-        const distance = sampleRange(social.step, random) * (i % 2 === 0 ? direction : -direction);
-        const point = offset(points.at(-1) ?? position, axial ? distance : 0, axial ? 0 : distance);
-        points.push(point);
-      }
-      oscillating = true;
-      break;
-    }
     case 'circling': {
       const arc = sampleRange(social.arc, random);
       const start = Math.atan2(position.z - player.z, position.x - player.x);
-      for (const sign of [direction, -direction]) {
-        points = Array.from({ length: repetitions }, (_, index) => {
-          const angle = start + sign * arc * (index + 1) / repetitions;
-          return { x: player.x + Math.cos(angle) * length, z: player.z + Math.sin(angle) * length };
-        });
-        if (isClear(points)) break;
-      }
+      const { angleVariation, radiusVariation, correctionChance } = social.circle;
+      const offsets = Array.from({ length: repetitions }, () => ({
+        angle: sampleRange([-angleVariation, angleVariation], random),
+        radius: sampleRange([-radiusVariation, radiusVariation], random),
+      }));
+      const circle = (sign, uneven) => offsets.map(({ angle, radius }, index) => {
+        const bearing = start + sign * arc * (index + 1 + (uneven ? angle : 0)) / repetitions;
+        const distance = uneven ? Math.max(settings.separation, length + radius) : length;
+        return { x: player.x + Math.cos(bearing) * distance, z: player.z + Math.sin(bearing) * distance };
+      });
+      points = [circle(direction, true), circle(-direction, true), circle(direction, false), circle(-direction, false)]
+        .find(isClear);
+      if (!points) return null;
+      if (random() < correctionChance) correctionLeg = Math.min(points.length - 1, Math.floor(random() * points.length));
       break;
     }
-    case 'copying':
-      for (const sample of copy) {
-        const limit = social.step[1];
-        const clamp = value => Math.max(-limit, Math.min(limit, value));
-        points.push(offset(points.at(-1) ?? position, clamp(sample.forward), clamp(sample.side)));
-      }
-      if (!points.length) return null;
-      break;
     case 'backing-away':
     case 'fake-departure':
     case 'startled-sprint': {
@@ -192,17 +221,11 @@ export function createSocialAction({ name, maze, navigation, position, player, c
   if (!isClear(points)) return null;
   const route = points.map((point, index) => ({
     point,
-    pause: name === 'copying'
-      ? Math.max(0, copy[index].duration - distanceBetween(points[index - 1] ?? position, point) / speed)
-      : oscillating || name === 'fake-departure' || name === 'peeking' ? pause() : 0,
+    pause: name === 'fake-departure' || name === 'peeking' ? pause() : 0,
+    ...(index === correctionLeg ? { speed: speed * social.circle.correctionSpeed } : {}),
   }));
   // Give collision-checked beats time to finish and preserve the returning leg.
-  let previous = position;
-  const travel = route.reduce((total, beat) => {
-    const time = distanceBetween(previous, beat.point) / speed + beat.pause;
-    previous = beat.point;
-    return total + time;
-  }, 0);
+  const travel = socialTravelTime(position, route, speed);
   if (route.length && duration > travel) {
     const rest = name === 'fake-departure' ? route[0] : route.at(-1);
     rest.pause += duration - travel;

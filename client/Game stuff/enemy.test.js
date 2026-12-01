@@ -30,7 +30,8 @@ function settingsFor(action) {
   return { ...enemySettings, spawnPathDistance: 3, spawnStraightDistance: 3, actions,
     social: { ...enemySettings.social, enabled: false },
     cautious: { ...enemySettings.cautious, trustTime: 0, gap: [5, 5] },
-    followOffset: { ...enemySettings.followOffset, enabled: false } };
+    followOffset: { ...enemySettings.followOffset, enabled: false },
+    freeMovement: { ...enemySettings.freeMovement, enabled: false } };
 }
 
 test('BFS picks a shortest route through walkable orthogonal cells', () => {
@@ -190,12 +191,12 @@ test('following commits to an off-center waypoint and gives it up when a wall bl
 test('trusted following pauses before taking a small sidestep at its preferred distance', () => {
   const player = corridorMaze.cellCenter(1, 6);
   const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, random: () => 0 });
-  const nearPlayer = { x: player.x - 2, z: player.z };
+  const nearPlayer = { x: player.x - 1.75, z: player.z };
   Object.assign(enemy.position, nearPlayer);
   enemy.forceAction('following');
-  for (let i = 0; i < 12; i++) enemy.update(0.05, [player]);
+  for (let i = 0; i < 10; i++) enemy.update(0.05, [player]);
   assert.deepEqual(enemy.position, nearPlayer);
-  for (let i = 0; i < 6; i++) enemy.update(0.05, [player]);
+  for (let i = 0; i < 8; i++) enemy.update(0.05, [player]);
   near(enemy.position.x, nearPlayer.x);
   near(Math.abs(enemy.position.z - nearPlayer.z), 0.25);
   assert.ok(corridorMaze.canOccupy(enemy.position.x, enemy.position.z, enemySettings.radius));
@@ -221,7 +222,8 @@ test('an occluding wall prevents the mimic transition even inside five meters', 
 
 test('the enemy rounds corners and intersections, then pursues after losing sight', () => {
   const player = maze.cellCenter(goal.row, goal.column);
-  const enemy = createEnemy({ layout, maze, player, random: () => 0 });
+  const enemy = createEnemy({ layout, maze, player, random: () => 0,
+    settings: { ...enemySettings, captureDistance: 0 } });
   const states = new Set();
   const crossed = new Set();
   for (let frame = 0; frame < 360; frame++) {
@@ -252,10 +254,11 @@ test('mimic duration is sampled once at the low, middle, and high ends', () => {
     let draws = 0;
     const enemy = createEnemy({
       layout: straight, maze: straightMaze, player, random: () => draws++ === 2 ? roll : 0,
-      settings: settingsFor('observing'),
+      settings: { ...settingsFor('observing'), ambush: { ...enemySettings.ambush, chance: 0 } },
     });
     enemy.update(0, [player]);
     assert.equal(enemy.state, 'trusted');
+    Object.assign(enemy.position, { x: player.x + 1.3, z: player.z });
     enemy.update(duration - 0.001, [player]);
     assert.equal(enemy.state, 'trusted');
     enemy.update(0.002, [player]);
@@ -266,21 +269,24 @@ test('mimic duration is sampled once at the low, middle, and high ends', () => {
 test('mimic waits for an opening after the disguise timer', () => {
   const player = corridorMaze.cellCenter(1, 1);
   const enemy = createEnemy({
-    layout: corridor, maze: corridorMaze, player, random: () => 0, settings: settingsFor('observing'),
+    layout: corridor, maze: corridorMaze, player, random: () => 0,
+    settings: { ...settingsFor('observing'), walkSpeed: 0, ambush: { ...enemySettings.ambush, chance: 0 } },
   });
   enemy.update(0, [player]);
   Object.assign(player, corridorMaze.cellCenter(1, 9));
   enemy.update(5, [player]);
   assert.equal(enemy.state, 'trusted');
   Object.assign(player, corridorMaze.cellCenter(1, 1));
+  Object.assign(enemy.position, { x: player.x + 1.3, z: player.z });
   enemy.update(0.05, [player]);
   assert.equal(enemy.state, 'chasing');
   assert.equal(enemy.action, null);
 });
 
-test('mimic starts chasing after five extra seconds even behind a wall', () => {
+test('mimic waits for visibility before using the five-second fallback reveal', () => {
   const player = maze.cellCenter(1, 3);
-  const enemy = createEnemy({ layout, maze, player, random: () => 0, settings: settingsFor('observing') });
+  const enemy = createEnemy({ layout, maze, player, random: () => 0,
+    settings: { ...settingsFor('observing'), walkSpeed: 0 } });
   enemy.update(0, [player]);
   assert.equal(enemy.state, 'trusted');
   Object.assign(player, maze.cellCenter(3, 3));
@@ -290,7 +296,68 @@ test('mimic starts chasing after five extra seconds even behind a wall', () => {
   enemy.update(4.99, [player]);
   assert.equal(enemy.state, 'trusted');
   enemy.update(0.02, [player]);
+  assert.equal(enemy.state, 'trusted');
+  Object.assign(player, maze.cellCenter(1, 3));
+  assert.ok(distanceBetween(enemy.position, player) > enemySettings.ambush.distance);
+  enemy.update(0, [player]);
   assert.equal(enemy.state, 'chasing');
+});
+
+test('ambush prefers a rear opening, waits briefly in view, and restarts the wait if the player leaves', () => {
+  const settings = { ...settingsFor('following'), walkSpeed: 0,
+    ambush: { ...enemySettings.ambush, chance: 1 } };
+  const start = () => {
+    const player = corridorMaze.cellCenter(1, 1);
+    const enemy = createEnemy({ layout: corridor, maze: corridorMaze, player, settings, random: () => 0 });
+    const place = distance => Object.assign(enemy.position, { x: player.x + distance, z: player.z });
+    place(1.3);
+    enemy.update(0, [player]);
+    return { enemy, player, place };
+  };
+  const toward = -Math.PI / 2;
+  const away = Math.PI / 2;
+  const ambusher = start();
+  ambusher.enemy.update(5, [ambusher.player], toward);
+  assert.equal(ambusher.enemy.state, 'trusted');
+  ambusher.enemy.update(0, [ambusher.player], away);
+  assert.equal(ambusher.enemy.state, 'chasing');
+  assert.match(ambusher.enemy.debugSnapshot(ambusher.player).reason, /Ambushed/);
+
+  const patient = start();
+  patient.enemy.update(6.5, [patient.player], toward);
+  assert.equal(patient.enemy.state, 'trusted');
+  patient.place(2);
+  patient.enemy.update(0.1, [patient.player], toward);
+  patient.place(1.3);
+  patient.enemy.update(1.99, [patient.player], toward);
+  assert.equal(patient.enemy.state, 'trusted');
+  patient.enemy.update(0.02, [patient.player], toward);
+  assert.equal(patient.enemy.state, 'chasing');
+  assert.match(patient.enemy.debugSnapshot(patient.player).reason, /Revealed at close range/);
+});
+
+test('capture requires contact and clear sight in an automatic chase', () => {
+  let visible = true;
+  const maze = { ...corridorMaze, hasClearSegment: (...args) => visible && corridorMaze.hasClearSegment(...args) };
+  const player = maze.cellCenter(1, 1);
+  const enemy = createEnemy({ layout: corridor, maze, player, random: () => 0 });
+  Object.assign(enemy.position, { x: player.x + 0.8, z: player.z });
+  enemy.forceState('chasing');
+  enemy.update(0, [player]);
+  assert.equal(enemy.caught, false);
+  enemy.automatic();
+  visible = false;
+  enemy.update(0, [player]);
+  assert.equal(enemy.caught, false);
+  visible = true;
+  enemy.position.x = player.x + 1;
+  enemy.update(0, [player]);
+  assert.equal(enemy.caught, false);
+  enemy.update(enemySettings.repathInterval, [player]);
+  assert.equal(enemy.caught, true);
+  const capturedAt = { ...enemy.position };
+  enemy.update(1, [player]);
+  assert.deepEqual(enemy.position, capturedAt);
 });
 
 test('weighted selection covers all actions, avoids repeats, and samples configured duration bounds', () => {
@@ -565,7 +632,8 @@ test('all seven forced actions retain their override, including an unavailable a
 test('forced states persist, freeze preserves enemy timers, and Automatic resumes progression', () => {
   const player = corridorMaze.cellCenter(1, 1);
   const enemy = createEnemy({
-    layout: corridor, maze: corridorMaze, player, settings: settingsFor('observing'), random: () => 0,
+    layout: corridor, maze: corridorMaze, player, random: () => 0,
+    settings: { ...settingsFor('observing'), ambush: { ...enemySettings.ambush, chance: 0 } },
   });
   enemy.forceState('approaching');
   enemy.update(0.05, [player]);
@@ -588,6 +656,7 @@ test('forced states persist, freeze preserves enemy timers, and Automatic resume
   enemy.automatic();
   assert.equal(enemy.debugSnapshot(player).override, null);
   near(enemy.debugSnapshot(player).disguiseTime, 5);
+  Object.assign(enemy.position, { x: player.x + 1.3, z: player.z });
   enemy.update(5.01, [player]);
   assert.equal(enemy.state, 'chasing');
   enemy.forceState('chasing');

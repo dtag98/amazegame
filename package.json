@@ -2,5 +2,9 @@
   "name": "cse312-multiplayer-game",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test", "security-check": "node scripts/security-check.mjs" }
+  "scripts": {
+    "test": "node --test",
+    "security-check": "node scripts/security-check.mjs",
+    "login-load": "node scripts/login-load.mjs"
+  }
 }

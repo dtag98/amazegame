@@ -18,6 +18,8 @@ To let the mimic hear you, select **Enable microphone** in the menu, grant permi
 
 The mimic gets faster in five-second steps while looking for a player. It normally enters **Cautious** at first sight and performs one movement check. Stay nearby and visible for a few seconds after the check and it enters **Trusted**, where it follows off-center when space allows and may copy clear back-and-forth movement. An impatient mimic spends less time in disguise and can skip straight to a chase. Adjust the speeds, distances, and timers in `enemy.js`.
 
+After the disguise timer, the mimic closes in and may wait for you to look away before revealing itself. If it catches you, **Retry** resets the maze run and keeps your completed voice clips for the current tab. Developer-forced chases let you inspect movement without ending the run.
+
 The upper-right developer minimap shows both positions, the enemy's remaining route and destination in yellow, and live movement and state diagnostics. Press **Esc** to release the mouse and use **Force state**, **Force mimic action**, **Automatic**, **Freeze enemy**, or **Reset spawns**. Click **Start playtest** to resume. A forced action waits if it has no safe route. Reset also restores full stamina and returns the enemy to automatic and unfrozen mode. Set `minimapEnabled` to `false` in `minimap.js` to disable the whole developer panel.
 
 The panel lists detected movement patterns and the reason for its latest action or state change. You can force any interaction from **Force mimic action**.

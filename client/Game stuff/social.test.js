@@ -28,7 +28,7 @@ for (const name of Object.keys(socialSettings.actions)) {
       enemy.update(0, [player]);
       for (let frame = 0; frame < 10; frame++) {
         player.z += frame % 2 ? -0.11 : 0.11;
-        enemy.update(0.09, [player], 0);
+        enemy.update(0.09, [player], 0, { forward: 0, strafe: frame % 2 ? -1 : 1 });
       }
     }
     enemy.forceAction(name);
@@ -82,12 +82,11 @@ test('recent player motion is classified in camera-relative directions', () => {
   let observed = history.detect(center);
   assert.ok(observed.patterns.includes('strafing'));
   assert.ok(!observed.patterns.includes('forward/backward'));
-  assert.ok(observed.copy.some(sample => sample.side > 0.1));
   for (let i = 0; i < 4; i++) history.record(0.09, player, Math.PI / 2);
   assert.ok(history.detect(center).patterns.includes('stopped'));
   for (let i = 0; i < 25; i++) history.record(0.09, player, Math.PI / 2);
   observed = history.detect(center);
-  assert.deepEqual(observed, { patterns: [], copy: [] });
+  assert.deepEqual(observed, { patterns: [] });
 });
 
 test('directional tracking detects forward/backward, approach, and an orbit', () => {
@@ -112,7 +111,7 @@ test('trusted following can copy a fresh player strafe burst', () => {
   assert.equal(enemy.action, 'following');
   for (let i = 0; i < 12 && enemy.action !== 'copying'; i++) {
     player.z += i % 2 ? -0.12 : 0.12;
-    enemy.update(0.09, [player], Math.PI / 2);
+    enemy.update(0.09, [player], Math.PI / 2, { forward: 0, strafe: i % 2 ? -1 : 1 });
   }
   assert.equal(enemy.action, 'copying');
   assert.match(enemy.debugSnapshot(player).reason, /Copied the player/);

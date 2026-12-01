@@ -24,13 +24,14 @@ test('a voice makes the disguised mimic turn its helmet without changing its act
   const layout = ['###########', ...Array(9).fill('#.........#'), '###########'];
   const maze = createMaze(layout);
   const player = maze.cellCenter(4, 6);
-  const enemy = createEnemy({ layout, maze, player, random: () => 0 });
+  const enemy = createEnemy({ layout, maze, player, random: () => 0,
+    settings: { ...enemySettings, gaze: { ...enemySettings.gaze, yaw: 0 } } });
   Object.assign(enemy.position, maze.cellCenter(4, 4));
   enemy.forceAction('observing');
-  assert.equal(enemy.update(0.1, [player], 0, maze.cellCenter(4, 10)), false);
+  assert.equal(enemy.update(0.1, [player], 0, null, maze.cellCenter(4, 10)), false);
   assert.equal(enemy.debugSnapshot(player).lastHeard, null);
   const voice = maze.cellCenter(8, 7);
-  assert.equal(enemy.update(0.1, [player], 0, voice), true);
+  assert.equal(enemy.update(0.1, [player], 0, null, voice), true);
   assert.deepEqual(enemy.debugSnapshot(player).lastHeard, voice);
   assert.notEqual(enemy.headYaw, 0);
   assert.equal(enemy.state, 'trusted');
@@ -49,11 +50,11 @@ test('search redirects to an audible corner without extending its timer or react
   const initialTime = enemy.debugSnapshot(player).searchTime;
   const tooFar = player;
   assert.equal(maze.hasClearSegment(enemy.position, tooFar), false);
-  enemy.update(0.1, [player], 0, tooFar);
+  enemy.update(0.1, [player], 0, null, tooFar);
   assert.equal(enemy.debugSnapshot(player).lastHeard, null);
   const voice = maze.cellCenter(3, 3);
   assert.equal(maze.hasClearSegment(enemy.position, voice), false);
-  enemy.update(0.1, [player], 0, voice);
+  enemy.update(0.1, [player], 0, null, voice);
   const debug = enemy.debugSnapshot(player);
   assert.equal(enemy.state, 'searching');
   assert.deepEqual(debug.lastHeard, voice);

@@ -4,12 +4,12 @@ export function createGameSession({ joinRoom, onChat, onRoom }) {
   let sessionVersion = 0;
 
   return {
-    async start(authenticated) {
+    async start(authenticated, existingRoom) {
       if (!authenticated || room) return room;
       if (starting) return starting;
       const version = sessionVersion;
       starting = (async () => {
-        const joinedRoom = await joinRoom();
+        const joinedRoom = existingRoom ?? await joinRoom();
         if (version !== sessionVersion) {
           joinedRoom.leave();
           return undefined;
@@ -26,10 +26,10 @@ export function createGameSession({ joinRoom, onChat, onRoom }) {
       if (room && message.length > 0 && message.length <= 200) room.send('chat', { message });
     },
     sendMove(dx, dz) { if (room) room.send('move', { dx, dz }); },
-    disconnect() {
+    disconnect({ leave = true } = {}) {
       sessionVersion++;
       starting = undefined;
-      room?.leave();
+      if (leave) room?.leave();
       room = undefined;
     },
     get connected() { return Boolean(room); },

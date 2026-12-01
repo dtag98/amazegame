@@ -68,6 +68,38 @@ export function playerDistances(navigation, player, cache = {}) {
   return cell => cell ? search.distanceTo(cell) + offset : Infinity;
 }
 
+export function refineMimicRoute(route, maze, position, player, settings, random) {
+  if (!settings.freeMovement.enabled || !maze.hasClearSegment(position, player) || route.length === 0) return route;
+
+  const clear = (from, to) => maze.hasClearSegment(from, to, settings.radius) &&
+    keepsSeparation(from, to, player, settings.separation);
+  const destination = route.at(-1);
+  const previous = route.at(-2)?.point ?? position;
+  const length = distanceBetween(previous, destination.point);
+  if (length > 0) {
+    const x = (destination.point.z - previous.z) / length;
+    const z = (previous.x - destination.point.x) / length;
+    const sign = random() < 0.5 ? -1 : 1;
+    const offset = [sampleRange(settings.freeMovement.lateralOffset, random), settings.freeMovement.fallbackOffset]
+      .flatMap(amount => [amount * sign, -amount * sign])
+      .map(amount => ({ x: destination.point.x + x * amount, z: destination.point.z + z * amount }))
+      .find(point => clear(previous, point));
+    if (offset) route = [...route.slice(0, -1), { ...destination, point: offset }];
+  }
+
+  const refined = [];
+  let from = position;
+  for (let index = 0; index < route.length;) {
+    let next = route.length - 1;
+    while (next > index && !clear(from, route[next].point)) next--;
+    const waypoint = route[next];
+    refined.push(waypoint);
+    from = waypoint.point;
+    index = next + 1;
+  }
+  return refined;
+}
+
 export function createMimicAction({
   name, maze, navigation, position, player, fromPlayer, settings, random, strict = false, destination = null,
 }) {
@@ -114,8 +146,11 @@ export function createMimicAction({
   if (candidates.length === 0) return strict ? null : makeAction('observing');
 
   const goal = candidates[Math.min(candidates.length - 1, Math.floor(random() * candidates.length))];
+  const route = routes.routeTo(goal).map(cell => ({ cell, point: navigation.center(cell) }));
+  const selected = makeAction(name, route);
   return {
-    ...makeAction(name, routes.routeTo(goal).map(cell => ({ cell, point: navigation.center(cell) }))),
+    ...selected,
+    route: refineMimicRoute(route, maze, position, player, settings, random),
     destination: goal,
   };
 }
