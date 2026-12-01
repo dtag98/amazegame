@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { layout } from '../shared/maze/layout.js';
 import { createMaze, dimensions } from '../shared/maze/maze.js';
+import { stepModes } from '../shared/maze/movement-audio.js';
 import { createVoiceReceiver, liveFrameBytes, readLiveFrame, sendVoiceClip } from '../shared/maze/voice-wire.js';
 
 const gameDirectory = new URL('../server/game/', import.meta.url);
@@ -26,14 +27,14 @@ const radius = dimensions.playerRadius;
 const positionOf = ({ x, z }) => ({ x, z });
 const distanceFrom = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const spawnKey = ({ x, z }) => `${x},${z}`;
+const directions = [
+  { dx: 0, dz: -1, yaw: 0 },
+  { dx: 1, dz: 0, yaw: -Math.PI / 2 },
+  { dx: 0, dz: 1, yaw: Math.PI },
+  { dx: -1, dz: 0, yaw: Math.PI / 2 },
+];
 
 function nearestWall(position) {
-  const directions = [
-    { dx: 0, dz: -1, yaw: 0 },
-    { dx: 1, dz: 0, yaw: -Math.PI / 2 },
-    { dx: 0, dz: 1, yaw: Math.PI },
-    { dx: -1, dz: 0, yaw: Math.PI / 2 },
-  ];
   return directions.map(direction => {
     const { dx, dz } = direction;
     let distance = 0;
@@ -42,6 +43,15 @@ function nearestWall(position) {
     }
     return { ...direction, distance };
   }).reduce((nearest, wall) => wall.distance < nearest.distance ? wall : nearest);
+}
+
+function movementHeading(spawn, peer) {
+  const awayFromPeer = directions.find(({ dx, dz }) => {
+    const next = { x: spawn.x + dx * maze.spacing, z: spawn.z + dz * maze.spacing };
+    return distanceFrom(next, peer) > radius * 2 && maze.hasClearSegment(spawn, next, radius);
+  });
+  // A dead-end spawn can follow its peer out once the other player moves away.
+  return awayFromPeer?.yaw ?? spawn.yaw;
 }
 
 function openHandshake(url, { origin, token }) {
@@ -84,9 +94,24 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     import { writeFile } from 'node:fs/promises';
     import { gameServerReady, httpServer } from ${JSON.stringify(new URL('index.js', gameDirectory).href)};
     import { matchMaker } from ${JSON.stringify(coreModule.href)};
+    import { sprintSettings } from ${JSON.stringify(new URL('../shared/maze/sprint.js', import.meta.url).href)};
     await gameServerReady;
-    process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice }) => {
+    process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice, movementScene, chaseFrom,
+      mimicState = 'chasing' }) => {
       const room = matchMaker.getLocalRoomById(roomId);
+      if (movementScene) {
+        for (const [id, position] of movementScene.players) {
+          const controls = room.matchPlayers.get(id);
+          Object.assign(controls.player, position);
+          controls.expiresAt = 0;
+          if (id === movementScene.exhaustedId) {
+            controls.sprint.update(sprintSettings.sprintDuration, true, () => true);
+          }
+        }
+        Object.assign(room.enemy.position, movementScene.mimic);
+        room.enemy.setFrozen(true);
+        return;
+      }
       if (playVoice) {
         const host = room.state.players.get(sessionId);
         Object.assign(room.enemy.position, { x: host.x, z: host.z });
@@ -122,12 +147,14 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
         room.enemy.automatic();
         return;
       }
-      // Put the real room mimic in capture range without relying on random timing.
+      // Choose the real mimic's target without relying on random routing or timing.
       const target = room.state.players.get(sessionId);
+      room.enemy.setFrozen(false);
       Object.assign(room.enemy.position, { x: target.x, z: target.z });
       room.enemy.forceState('approaching');
       room.enemy.update(0, [target]);
-      room.enemy.forceState('chasing');
+      if (chaseFrom) Object.assign(room.enemy.position, chaseFrom);
+      room.enemy.forceState(mimicState);
     });
     await writeFile(${JSON.stringify(readyFile)}, String(httpServer.address().port));
   `);
@@ -235,6 +262,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
       forward: 0, strafe: 0, sprint: false, yaw: 0, pitch: 0, ...fields,
     });
     const playerState = (viewer, subject = viewer) => viewer.state.players.get(subject.sessionId);
+    const hasChaseMusic = (viewer, subject = viewer) => playerState(viewer, subject)?.chaseMusic;
     async function until(predicate) {
       for (let tries = 0; tries < 150; tries++) {
         if (predicate()) return;
@@ -341,15 +369,18 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
       assert.equal(spawnPoint.stamina, 1);
       assert.equal(spawnPoint.pitch, 0);
       assert.equal(spawnPoint.caught, false);
+      assert.equal(spawnPoint.stepMode, stepModes.idle);
+      assert.equal(spawnPoint.chaseMusic, false);
     }
 
     other.send('lobby:start');
     await until(() => other.state.phase === 'started' && host.state.mimic && guest.state.mimic);
     const otherSpawn = positionOf(playerState(other));
-    const mimicFields = ['x', 'z', 'yaw', 'headYaw', 'lookPitch', 'revealed'];
+    const mimicFields = ['x', 'z', 'yaw', 'headYaw', 'lookPitch', 'revealed', 'stepMode'];
     await until(() => mimicFields.every(field => host.state.mimic[field] === guest.state.mimic[field]));
     const mimicOrigin = positionOf(host.state.mimic);
-    await until(() => distanceFrom(host.state.mimic, mimicOrigin) > 0.1);
+    await until(() => distanceFrom(host.state.mimic, mimicOrigin) > 0.1
+      && host.state.mimic.stepMode === stepModes.walk);
     assert.deepEqual(positionOf(playerState(host, guest)), positionOf(guestSpawn));
     assert.equal(host.state.players.has(other.sessionId), false);
     assert.equal(other.state.players.has(host.sessionId), false);
@@ -361,47 +392,125 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => sameRoomChat.length > 0);
     assert.deepEqual(sameRoomChat, [{ username: 'host', message: 'Meet in the maze.' }]);
 
-    sendInput(host, { forward: 1, sprint: true, yaw: hostSpawn.yaw, pitch: 0.3 });
-    sendInput(guest, { forward: 1, yaw: guestSpawn.yaw + 2 * Math.PI, pitch: -10 });
+    const hostHeading = movementHeading(hostSpawn, guestSpawn);
+    const guestHeading = movementHeading(guestSpawn, hostSpawn);
+    let sawSprint = false;
+    let sawWalk = false;
     await until(() => {
       const hostSeenByGuest = playerState(guest, host);
       const guestSeenByHost = playerState(host, guest);
-      return distanceFrom(hostSeenByGuest, hostSpawn) > 0.2
-        && distanceFrom(guestSeenByHost, guestSpawn) > 0.2
-        && hostSeenByGuest.stamina < 1;
+      sawSprint ||= distanceFrom(hostSeenByGuest, hostSpawn) > 0.2
+        && hostSeenByGuest.stamina < 1 && hostSeenByGuest.stepMode === stepModes.fast;
+      sawWalk ||= distanceFrom(guestSeenByHost, guestSpawn) > 0.2 && guestSeenByHost.stepMode === stepModes.walk;
+      if (!sawSprint || !sawWalk) {
+        sendInput(host, { forward: 1, sprint: true, yaw: hostHeading, pitch: 0.3 });
+        sendInput(guest, { forward: 1, yaw: guestHeading + 2 * Math.PI, pitch: -10 });
+      }
+      return sawSprint && sawWalk;
     });
     assert.ok(Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
     assert.ok(Math.abs(playerState(host, guest).pitch + Math.PI / 2 - 0.01) < 1e-6);
-    assert.ok(Math.abs(Math.cos(playerState(host, guest).yaw) - Math.cos(guestSpawn.yaw)) < 1e-6);
+    assert.ok(Math.abs(Math.cos(playerState(host, guest).yaw) - Math.cos(guestHeading)) < 1e-6);
     assert.deepEqual(positionOf(playerState(other)), otherSpawn);
 
     await delay(350);
+    assert.equal(playerState(guest, host).stepMode, stepModes.idle);
+    assert.equal(playerState(host, guest).stepMode, stepModes.idle);
     const stoppedHost = positionOf(playerState(guest, host));
     sendInput(host, { forward: 2, yaw: 1, pitch: 1 });
     sendInput(host, { forward: 1, yaw: 1, pitch: NaN });
     await delay(150);
     assert.deepEqual(positionOf(playerState(guest, host)), stoppedHost);
     assert.ok(Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
+    sendInput(host, { yaw: 1 });
+    await until(() => playerState(guest, host).yaw === 1);
+    assert.equal(playerState(guest, host).stepMode, stepModes.idle);
+
+    const readyHost = maze.cellCenter(1, 1);
+    const readyGuest = maze.cellCenter(1, 2);
+    const parkedMimic = maze.cellCenter(3, 1);
+    server.send({
+      roomId: host.roomId,
+      movementScene: {
+        players: [[host.sessionId, readyHost], [guest.sessionId, readyGuest]],
+        exhaustedId: host.sessionId,
+        mimic: parkedMimic,
+      },
+    });
+    await until(() => distanceFrom(playerState(host), readyHost) < 0.01
+      && distanceFrom(playerState(guest), readyGuest) < 0.01
+      && distanceFrom(host.state.mimic, parkedMimic) < 0.01
+      && distanceFrom(guest.state.mimic, parkedMimic) < 0.01);
+    assert.equal(host.state.mimic.stepMode, stepModes.idle);
+    assert.equal(guest.state.mimic.stepMode, stepModes.idle);
+
+    async function holdInput(room, input, ticks) {
+      for (let tick = 0; tick < ticks; tick++) {
+        sendInput(room, input);
+        await delay(50);
+      }
+    }
+    const walkWhileExhausted = { forward: 1, sprint: true, yaw: -Math.PI / 2 };
+    sendInput(host, walkWhileExhausted);
+    await until(() => {
+      const hostSeenByGuest = playerState(guest, host);
+      return distanceFrom(hostSeenByGuest, readyHost) > 0.1
+        && hostSeenByGuest.stamina === 0 && hostSeenByGuest.stepMode === stepModes.walk;
+    });
+    await holdInput(host, walkWhileExhausted, 10);
+    const peerGap = distanceFrom(playerState(guest, host), playerState(guest));
+    assert.ok(peerGap >= 2 * radius - 1e-6 && peerGap < 2 * radius + 0.15);
+    assert.equal(playerState(guest, host).stepMode, stepModes.idle);
+    sendInput(host, { yaw: walkWhileExhausted.yaw });
 
     const wallOrigin = positionOf(playerState(guest));
     const wall = nearestWall(wallOrigin);
-    for (let i = 0; i < 22; i++) {
-      sendInput(guest, { forward: 1, sprint: true, yaw: wall.yaw });
-      await delay(50);
-    }
+    await holdInput(guest, { forward: 1, sprint: true, yaw: wall.yaw }, 12);
     const wallStop = positionOf(playerState(host, guest));
     assert.ok(maze.canOccupy(wallStop.x, wallStop.z, radius));
     assert.ok(distanceFrom(wallOrigin, wallStop) >= wall.distance - 0.2);
     assert.ok(distanceFrom(wallOrigin, wallStop) <= wall.distance + 0.025);
     assert.ok(!maze.canOccupy(wallStop.x + wall.dx * 0.2, wallStop.z + wall.dz * 0.2, radius));
+    assert.equal(playerState(host, guest).stepMode, stepModes.idle);
+    sendInput(guest, { forward: 1, strafe: 1, yaw: wall.yaw });
+    await until(() => {
+      const slidingGuest = playerState(host, guest);
+      return slidingGuest.x > wallStop.x + 0.15 && slidingGuest.stepMode === stepModes.walk;
+    });
+    assert.ok(Math.abs(playerState(host, guest).z - wallStop.z) < radius / 2);
     sendInput(guest, { yaw: wall.yaw });
 
-    // Reveal and capture must reach both clients through the shared match state.
+    const expectChaseMusic = target => until(() => [host, guest].every(viewer =>
+      [host, guest].every(subject => hasChaseMusic(viewer, subject) === (subject === target))));
+
+    // The cue follows the authoritative target while the reveal remains shared.
+    const chaseFrom = maze.cellCenter(1, 3);
+    server.send({ roomId: host.roomId, sessionId: host.sessionId, chaseFrom });
+    await until(() => host.state.mimic.stepMode === stepModes.fast
+      && guest.state.mimic.stepMode === stepModes.fast);
+    await expectChaseMusic(host);
+    assert.equal(host.state.mimic.revealed, true);
+    assert.equal(guest.state.mimic.revealed, true);
+    server.send({ roomId: host.roomId, sessionId: host.sessionId, mimicState: 'searching' });
+    await expectChaseMusic(null);
+    assert.equal(host.state.mimic.revealed, true);
+    assert.equal(guest.state.mimic.revealed, true);
+    server.send({ roomId: host.roomId, sessionId: guest.sessionId });
+    await expectChaseMusic(guest);
+    assert.equal(guest.state.mimic.stepMode, stepModes.idle);
     server.send({ roomId: host.roomId, sessionId: host.sessionId });
-    await until(() => host.state.mimic.revealed && guest.state.mimic.revealed);
+    await expectChaseMusic(host);
+    assert.equal(host.state.players.size, 2);
+    assert.equal(guest.state.players.size, 2);
     assert.equal(other.state.mimic.revealed, false);
+    assert.equal(hasChaseMusic(other), false);
+    assert.equal(playerState(other).stepMode, stepModes.idle);
     server.send({ roomId: host.roomId, capture: true });
     await until(() => playerState(host).caught && playerState(guest, host).caught);
+    assert.equal(hasChaseMusic(host), false);
+    assert.equal(hasChaseMusic(guest, host), false);
+    assert.equal(hasChaseMusic(guest), false);
+    assert.equal(playerState(guest, host).stepMode, stepModes.idle);
     assert.equal(playerState(guest).caught, false);
     assert.equal(playerState(other).caught, false);
     assert.equal(other.state.phase, 'started');
@@ -501,11 +610,17 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(diagnostics.stats.frozen, false);
     assert.equal(devHost.state.spawnRevision, undefined);
     assert.equal(guestSawDiagnostics, false);
+    server.send({ roomId: devHost.roomId, sessionId: devHost.sessionId });
+    await until(() => hasChaseMusic(devHost) && hasChaseMusic(devGuest, devHost));
     devHost.send('dev:command', { command: 'freeze' });
     await until(() => diagnostics.stats.frozen);
     devHost.send('dev:command', { command: 'reset' });
     await until(() => devHost.state.spawnRevision === 1 && devGuest.state.spawnRevision === 1);
     assert.equal(devGuest.state.players.size, 2);
+    assert.equal(hasChaseMusic(devHost), false);
+    assert.equal(hasChaseMusic(devGuest, devHost), false);
+    assert.equal(playerState(devGuest, devHost).stepMode, stepModes.idle);
+    assert.equal(playerState(devHost, devGuest).stepMode, stepModes.idle);
 
     const watchVoice = room => {
       const receiver = createVoiceReceiver();

@@ -2,6 +2,9 @@ import { createMazeView } from '../Game stuff/maze-view.js';
 import { enemySettings } from '../../shared/maze/enemy.js';
 import { layout } from '../../shared/maze/layout.js';
 import { createMaze, dimensions } from '../../shared/maze/maze.js';
+import { stepModes } from '../../shared/maze/movement-audio.js';
+import { createMatchFootsteps } from './match-footsteps.js';
+import { createMatchMusic } from './match-music.js';
 import { smoothMazePosition } from './maze-presentation.js';
 import { createMultiplayerVoice } from './mimic-voice.js';
 
@@ -9,6 +12,24 @@ const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
 const inputIntervalMs = 50;
 const mouseSensitivity = 0.002;
 const pitchLimit = Math.PI / 2 - 0.01;
+const audioPath = `${import.meta.env.BASE_URL}audio/`;
+const musicSampleRate = 44_100;
+// Loop points follow matching musical phrases in the original recordings.
+const musicTracks = {
+  ambient: {
+    url: `${audioPath}maze-ambience.wav`,
+    loopStart: 292_950 / musicSampleRate,
+    loopEnd: 2_712_150 / musicSampleRate,
+    loopCrossfade: 0.06,
+  },
+  chase: {
+    url: `${audioPath}mimic-chase.wav`,
+    loopStart: 1_099_257 / musicSampleRate,
+    loopEnd: 2_967_022 / musicSampleRate,
+    loopCrossfade: 0.03,
+  },
+};
+const mimicFootstepId = Symbol('mimic');
 
 function angleDifference(angle, target) {
   return Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
@@ -48,6 +69,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   const listeners = new AbortController();
   const cameraPosition = { x: 0, z: 0 };
   const voice = createMultiplayerVoice(room, micButton, micStatus);
+  const music = createMatchMusic(musicTracks);
+  const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav` });
   let localPlayer;
   let mimic;
   let yaw = 0;
@@ -126,6 +149,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     if (!local) return;
     if (spawnRevision !== state.spawnRevision) {
       spawnRevision = state.spawnRevision;
+      footsteps.reset();
       localPlayer = undefined;
       for (const actor of actors.values()) actor.dispose();
       actors.clear();
@@ -142,6 +166,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
 
     if (local.caught && !caught) {
       caught = true;
+      music.dispose();
+      footsteps.dispose();
       voice.turnOff();
       stopPlaying();
       queueMicrotask(() => {
@@ -149,6 +175,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       });
       return;
     }
+
+    music.setChasing(local.chaseMusic === true);
 
     for (const [id, player] of players) {
       if (id === room.sessionId || player.caught) continue;
@@ -163,6 +191,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     }
     for (const [id, actor] of actors) {
       if (players.has(id) && !players.get(id).caught) continue;
+      footsteps.remove(id);
       actor.dispose();
       actors.delete(id);
     }
@@ -172,6 +201,10 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       const pose = { x, z, yaw, pitch: lookPitch, headYaw, revealed };
       if (mimic) mimic.update(pose);
       else mimic = createActor(view, maze, pose, enemySettings.radius);
+    } else if (mimic) {
+      footsteps.remove(mimicFootstepId);
+      mimic.dispose();
+      mimic = undefined;
     }
     updateControls();
   }
@@ -185,6 +218,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   listen(enterButton, 'click', async () => {
     if (!localPlayer || caught || hasLock() || lockRequested) return;
     voice.unlock();
+    void music.unlock();
+    void footsteps.unlock();
     enterButton.focus();
     lockRequested = true;
     try {
@@ -271,6 +306,21 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       const spatialSource = enemy => enemy && { enemy, occluded: !maze.hasClearSegment(cameraPosition, enemy) };
       voice.update(elapsed, playing(), source && { ...listener, ...spatialSource(source) },
         caught ? undefined : listener, id => spatialSource(actors.get(id)?.position));
+      if (!caught) {
+        const state = room.state;
+        footsteps.update(room.sessionId, elapsed, localPlayer.stepMode ?? stepModes.idle);
+        for (const [id, actor] of actors) {
+          footsteps.update(id, elapsed, state.players.get(id)?.stepMode ?? stepModes.idle, {
+            pose: { ...listener, ...spatialSource(actor.position) },
+          });
+        }
+        if (source) {
+          footsteps.update(mimicFootstepId, elapsed, state.mimic?.stepMode ?? stepModes.idle, {
+            pose: { ...listener, ...spatialSource(source) },
+            mimic: true,
+          });
+        }
+      }
       view.render({ ...cameraPosition, yaw, pitch });
     });
   } catch (error) {
@@ -288,6 +338,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     removeDevSnapshots?.();
     removeReplayStatus?.();
     tools?.dispose();
+    music.dispose();
+    footsteps.dispose();
     voice.dispose();
     view.dispose();
     actors.clear();
