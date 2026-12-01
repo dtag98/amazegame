@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameSession } from '../client/src/game-session.js';
-
+// test commit
 function makeHarness() {
   const events = new Map();
   const room = {

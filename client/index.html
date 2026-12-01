@@ -11,24 +11,43 @@
       <section id="auth">
         <form id="register">
           <h2>Create account</h2>
-          <input name="username" placeholder="Username" autocomplete="username" required minlength="3" maxlength="24">
-          <input name="email" type="email" placeholder="Email" autocomplete="email" required>
-          <input name="password" type="password" placeholder="Password (10+ characters)" autocomplete="new-password" required minlength="10" maxlength="72">
+          <label>Username <input name="username" autocomplete="username" required minlength="3" maxlength="24"></label>
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Password (10+ characters) <input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="72"></label>
           <button>Create account</button>
         </form>
         <form id="login">
           <h2>Sign in</h2>
-          <input name="username" placeholder="Username" autocomplete="username" required>
-          <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+          <label>Username <input name="username" autocomplete="username" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
           <button>Sign in</button>
         </form>
       </section>
       <section id="account" hidden>
         <p id="welcome"></p>
-        <button id="connect-game" type="button">Connect to game</button>
+        <button id="connect-game" type="button">Connect to Game</button>
       </section>
       <button id="logout" type="button" hidden>Log out</button>
       <p id="status" role="status"></p>
+      <section id="lobby-browser" class="lobby-panel" aria-labelledby="lobby-browser-title" hidden>
+        <header class="lobby-heading">
+          <div class="lobby-title"><h2 id="lobby-browser-title" tabindex="-1">Waiting Lobbies</h2><span id="lobby-count" class="lobby-count" aria-live="polite"></span></div>
+          <button id="create-lobby" type="button">Create Lobby</button>
+        </header>
+        <p id="lobby-empty">Loading lobbies…</p>
+        <ul id="lobby-list" aria-label="Waiting lobbies"></ul>
+      </section>
+      <section id="waiting-lobby" class="lobby-panel" aria-labelledby="waiting-title" hidden>
+        <header class="lobby-heading">
+          <div class="lobby-title"><h2 id="waiting-title" tabindex="-1"></h2><span id="waiting-count" class="lobby-count" aria-live="polite"></span></div>
+        </header>
+        <div class="lobby-actions">
+          <button id="start-lobby" type="button" hidden>Start Game</button>
+          <p id="waiting-message" role="status"></p>
+          <button id="leave-lobby" class="secondary" type="button">Leave Lobby</button>
+        </div>
+        <ul id="lobby-roster" aria-label="Players in this lobby"></ul>
+      </section>
       <section id="play" hidden>
         <p>Move with WASD. Chat messages are shown as text.</p>
         <div id="scene"></div>
