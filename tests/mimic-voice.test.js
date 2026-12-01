@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { installMimicVoice } from '../server/game/mimic-voice.js';
-import { createVoiceReceiver, sendVoiceClip, voiceChunkBytes, voiceClipBytes } from '../shared/maze/voice-wire.js';
+import { createVoiceReceiver, liveFrameBytes, readLiveFrame, sendVoiceClip, voiceChunkBytes, voiceClipBytes } from '../shared/maze/voice-wire.js';
 
 test('voice clips are split below the socket limit and oversized clips are discarded', () => {
   const source = new Uint8Array(voiceClipBytes).map((_, index) => index % 256);
@@ -15,6 +15,37 @@ test('voice clips are split below the socket limit and oversized clips are disca
   sendVoiceClip(new Uint8Array(voiceClipBytes + 1), chunk => { result = receiver.receive(chunk); });
   assert.equal(result, undefined);
   assert.equal(receiver.receive(Uint8Array.of(2, 120)), undefined);
+});
+
+test('live voice validates frames and excludes the speaker, distant listeners, and caught players', () => {
+  const active = new Map();
+  const handlers = new Map();
+  const client = (sessionId, x, playing) => {
+    const frames = [];
+    if (playing) active.set(sessionId, { player: { x, z: 0 } });
+    return { sessionId, frames, sendBytes: (_, frame) => frames.push(readLiveFrame(frame)) };
+  };
+  const speaker = client('speaker', 0, true);
+  const guest = client('guest', 5, true);
+  const distant = client('distant', 15, true);
+  const caught = client('caught', 1, false);
+  const voice = installMimicVoice({
+    clients: [speaker, guest, distant, caught],
+    matchPlayers: active,
+    onMessage: (type, handler) => handlers.set(type, handler),
+  });
+  const send = (type, data) => handlers.get(type)(speaker, data);
+  const frame = new Uint8Array(liveFrameBytes).fill(162);
+  send('voice:live', frame);
+  assert.deepEqual(guest.frames, []);
+  send('voice:mic', true);
+  send('voice:live', frame.subarray(1));
+  send('voice:live', frame);
+  assert.deepEqual(guest.frames, [{ id: 'speaker', samples: frame }]);
+  for (const other of [speaker, distant, caught]) assert.deepEqual(other.frames, []);
+  voice.clear(speaker.sessionId);
+  send('voice:live', frame);
+  assert.equal(guest.frames.length, 1);
 });
 
 test('a match uses authoritative sound positions and sends one mimic clip only to nearby players', () => {

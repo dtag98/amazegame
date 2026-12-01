@@ -39,7 +39,7 @@ function editable(target) {
   return target?.isContentEditable || target?.closest?.('input, textarea, select');
 }
 
-export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, sendInput, onCaught, onLockError, onLockAcquired }) {
+export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, sendInput, onCaught, onLockError, onLockAcquired, onReplayStatus }) {
   const maze = createMaze(layout);
   const view = createMazeView(host, maze);
   const { canvas } = view;
@@ -61,12 +61,14 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   let spawnRevision = room.state.spawnRevision;
   let tools;
   let loadingTools;
+  let devControls = false;
 
   const hasLock = () => document.pointerLockElement === canvas;
   const canPlay = () => localPlayer && !caught && hasLock() && !editable(document.activeElement);
   const playing = () => inputActive && canPlay();
   const removeDevSnapshots = room.state.dev && room.state.hostId === room.sessionId
     ? room.onMessage('dev:snapshot', async data => {
+      devControls = true;
       try {
         loadingTools ??= import('./dev/match-tools.js');
         const { attachMatchTools } = await loadingTools;
@@ -78,6 +80,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       }
     })
     : undefined;
+  const removeReplayStatus = removeDevSnapshots ? room.onMessage('dev:replay-status', onReplayStatus) : undefined;
   if (removeDevSnapshots) room.send('dev:subscribe');
 
   function listen(target, event, handler) {
@@ -220,6 +223,11 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch - event.movementY * mouseSensitivity));
   });
   listen(window, 'keydown', event => {
+    if (event.code === 'KeyB' && devControls && localPlayer && !caught && !editable(event.target)) {
+      event.preventDefault();
+      if (!event.repeat) room.send('dev:command', { command: 'replay' });
+      return;
+    }
     if (event.code === 'KeyV' && localPlayer && !caught && !editable(event.target)) {
       event.preventDefault();
       if (!event.repeat) void voice.toggle();
@@ -259,10 +267,10 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       mimic?.render(blend);
       smoothMazePosition(maze, cameraPosition, localPlayer, blend, dimensions.playerRadius);
       const source = mimic?.position;
-      voice.update(elapsed, playing(), source && {
-        player: cameraPosition, enemy: source, yaw, pitch,
-        occluded: !maze.hasClearSegment(cameraPosition, source),
-      });
+      const listener = { player: cameraPosition, yaw, pitch };
+      const spatialSource = enemy => enemy && { enemy, occluded: !maze.hasClearSegment(cameraPosition, enemy) };
+      voice.update(elapsed, playing(), source && { ...listener, ...spatialSource(source) },
+        caught ? undefined : listener, id => spatialSource(actors.get(id)?.position));
       view.render({ ...cameraPosition, yaw, pitch });
     });
   } catch (error) {
@@ -278,6 +286,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     room.onStateChange.remove(syncState);
     stopPlaying();
     removeDevSnapshots?.();
+    removeReplayStatus?.();
     tools?.dispose();
     voice.dispose();
     view.dispose();

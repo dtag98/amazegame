@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { layout } from '../shared/maze/layout.js';
 import { createMaze, dimensions } from '../shared/maze/maze.js';
-import { createVoiceReceiver, sendVoiceClip } from '../shared/maze/voice-wire.js';
+import { createVoiceReceiver, liveFrameBytes, readLiveFrame, sendVoiceClip } from '../shared/maze/voice-wire.js';
 
 const gameDirectory = new URL('../server/game/', import.meta.url);
 const requireGame = createRequire(new URL('package.json', gameDirectory));
@@ -519,6 +519,17 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     const hostClips = watchVoice(devHost);
     const guestClips = watchVoice(devGuest);
     const outsideClips = watchVoice(refreshed);
+    const live = [];
+    const liveOutside = [];
+    const liveEcho = [];
+    const replayStatuses = [];
+    devHost.onMessage('dev:replay-status', status => replayStatuses.push(status));
+    devHost.onMessage('voice:live', frame => liveEcho.push(frame));
+    devGuest.onMessage('voice:live', frame => live.push(readLiveFrame(frame)));
+    refreshed.onMessage('voice:live', frame => liveOutside.push(frame));
+    devHost.send('dev:command', { command: 'replay' });
+    await until(() => replayStatuses.length === 1);
+    assert.match(replayStatuses[0], /No saved voice clip/);
     const audio = new Uint8Array(9000).fill(145);
     devHost.send('voice:mic', true);
     devHost.send('voice:onset');
@@ -531,5 +542,25 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.deepEqual(hostClips[0], audio);
     assert.deepEqual(guestClips[0], audio);
     assert.deepEqual(outsideClips, []);
+
+    const speech = new Uint8Array(liveFrameBytes).fill(160);
+    devHost.sendBytes('voice:live', speech);
+    await until(() => live.length === 1);
+    assert.deepEqual(live[0], { id: devHost.sessionId, samples: speech });
+    assert.deepEqual(liveEcho, []);
+    assert.deepEqual(liveOutside, []);
+
+    await delay(1000);
+    devGuest.send('dev:command', { command: 'replay' });
+    await delay(100);
+    assert.equal(guestClips.length, 1);
+    devHost.send('dev:command', { command: 'replay' });
+    devHost.send('dev:command', { command: 'replay' });
+    await until(() => guestClips.length === 2 && replayStatuses.length === 2);
+    assert.deepEqual(guestClips[1], audio);
+    devHost.send('voice:mic', false);
+    devHost.sendBytes('voice:live', speech);
+    await delay(100);
+    assert.equal(live.length, 1);
   });
 });

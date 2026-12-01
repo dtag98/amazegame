@@ -8,11 +8,11 @@ import { Server, Room } from '@colyseus/core';
 import { Schema, MapSchema, defineTypes } from '@colyseus/schema';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { layout } from '../../shared/maze/layout.js';
-import { createMaze, dimensions } from '../../shared/maze/maze.js';
+import { circlesOverlap, createMaze, dimensions } from '../../shared/maze/maze.js';
 import { choosePlayerSpawns } from '../../shared/maze/spawn.js';
 import { createSprint } from '../../shared/maze/sprint.js';
 import { stepPlayer } from '../../shared/maze/player-motion.js';
-import { createEnemy } from '../../shared/maze/enemy.js';
+import { createEnemy, enemySettings } from '../../shared/maze/enemy.js';
 import { installMimicVoice } from './mimic-voice.js';
 import { installLobbyTools, isDevAccount } from './dev/lobby-tools.js';
 
@@ -280,6 +280,7 @@ class GameRoom extends Room {
         maze,
         players: spawns.map(({ position }) => position),
         onCapture: player => this.markCaught(player),
+        canOccupyBody: (x, z) => this.clearOfPlayers(x, z, enemySettings.radius),
       });
       if (!enemy) throw new Error('The match has no valid mimic spawn.');
     } catch (error) {
@@ -305,6 +306,13 @@ class GameRoom extends Room {
     return true;
   }
 
+  clearOfPlayers(x, z, radius, exclude) {
+    for (const { player } of this.matchPlayers.values()) {
+      if (player !== exclude && circlesOverlap(x, z, radius, player, dimensions.playerRadius)) return false;
+    }
+    return true;
+  }
+
   simulate(elapsedMs) {
     const elapsed = Math.max(0, Math.min(elapsedMs, 50)) / 1000;
     const now = performance.now();
@@ -315,7 +323,9 @@ class GameRoom extends Room {
       player.yaw = input.yaw;
       player.pitch = input.pitch;
       const { x, z } = player;
-      const sprinted = stepPlayer(maze, player, sprint, elapsed, { forward, strafe, sprintHeld, yaw: player.yaw });
+      const sprinted = stepPlayer(maze, player, sprint, elapsed, { forward, strafe, sprintHeld, yaw: player.yaw },
+        (nx, nz) => this.clearOfPlayers(nx, nz, dimensions.playerRadius, player) &&
+          !circlesOverlap(nx, nz, dimensions.playerRadius, this.enemy.position, enemySettings.radius));
       const moved = x !== player.x || z !== player.z;
       player.stamina = sprint.fraction;
       controls.observed = { yaw: player.yaw, forward: moved ? forward : 0, strafe: moved ? strafe : 0, sprinted };
