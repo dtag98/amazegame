@@ -7,6 +7,12 @@ import { request as httpsProxyRequest } from 'node:https';
 import { Server, Room } from '@colyseus/core';
 import { Schema, MapSchema, defineTypes } from '@colyseus/schema';
 import { WebSocketTransport } from '@colyseus/ws-transport';
+import { layout } from '../../shared/maze/layout.js';
+import { createMaze, dimensions } from '../../shared/maze/maze.js';
+import { choosePlayerSpawns } from '../../shared/maze/spawn.js';
+import { createSprint } from '../../shared/maze/sprint.js';
+import { stepPlayer } from '../../shared/maze/player-motion.js';
+import { createEnemy } from '../../shared/maze/enemy.js';
 
 const app = express();
 const publicUrl = new URL(process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || 'http://localhost');
@@ -126,13 +132,75 @@ class LobbyDirectory extends Room {
   onCreate() {
     directoryRooms.add(this);
     this.onMessage('lobbies:request', client => client.send('lobbies', lobbySnapshot()));
+    this.onMessage('membership:request', (client, data) => {
+      const requestId = data?.requestId;
+      if (!client.userData || !Number.isSafeInteger(requestId) || requestId <= 0) return;
+      client.send('membership:status', { requestId, inGame: memberships.has(client.userData.sub) });
+    });
   }
-  onJoin(client, _options, reservation) { connectionIdentity(client, reservation); }
+  onJoin(client, _options, reservation) {
+    const { sub } = connectionIdentity(client, reservation);
+    client.userData = { sub };
+  }
   onDispose() { directoryRooms.delete(this); }
 }
 
-class Player extends Schema { constructor(id, username) { super(); this.id = id; this.username = username; this.x = 0; this.y = 0; this.z = 0; } }
-defineTypes(Player, { id: 'string', username: 'string', x: 'number', y: 'number', z: 'number' });
+const maze = createMaze(layout);
+const simulationInterval = 1000 / 30;
+const inputTimeout = 250;
+const minimumMoveInputInterval = 1000 / 120;
+const pitchLimit = Math.PI / 2 - 0.01;
+const idleInput = Object.freeze({ forward: 0, strafe: 0, sprintHeld: false });
+
+function readMazeInput(data) {
+  if (!data || typeof data !== 'object') return null;
+  const { forward, strafe, sprint, yaw, pitch } = data;
+  if (![-1, 0, 1].includes(forward) || ![-1, 0, 1].includes(strafe)
+      || typeof sprint !== 'boolean' || !Number.isFinite(yaw) || !Number.isFinite(pitch)) return null;
+  return {
+    forward, strafe, sprintHeld: sprint,
+    yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
+    pitch: Math.max(-pitchLimit, Math.min(pitchLimit, pitch)),
+  };
+}
+
+class Player extends Schema {
+  constructor(id, username) {
+    super();
+    this.id = id;
+    this.username = username;
+    this.x = 0;
+    this.y = 0;
+    this.z = 0;
+    this.yaw = 0;
+    this.pitch = 0;
+    this.stamina = 1;
+    this.caught = false;
+  }
+}
+defineTypes(Player, {
+  id: 'string', username: 'string', x: 'number', y: 'number', z: 'number',
+  yaw: 'number', pitch: 'number', stamina: 'number', caught: 'boolean',
+});
+
+class Mimic extends Schema {
+  constructor(enemy) {
+    super();
+    this.updateFrom(enemy);
+  }
+
+  updateFrom(enemy) {
+    this.x = enemy.position.x;
+    this.z = enemy.position.z;
+    this.yaw = enemy.yaw;
+    this.headYaw = enemy.headYaw;
+    this.lookPitch = enemy.lookPitch;
+    this.revealed = enemy.state === 'chasing' || enemy.state === 'searching';
+  }
+}
+defineTypes(Mimic, {
+  x: 'number', z: 'number', yaw: 'number', headYaw: 'number', lookPitch: 'number', revealed: 'boolean',
+});
 class GameState extends Schema {
   constructor(capacity) {
     super();
@@ -143,12 +211,16 @@ class GameState extends Schema {
     this.capacity = capacity;
   }
 }
-defineTypes(GameState, { players: { map: Player }, phase: 'string', lobbyName: 'string', hostId: 'string', capacity: 'number' });
+defineTypes(GameState, {
+  players: { map: Player }, phase: 'string', lobbyName: 'string', hostId: 'string', capacity: 'number',
+  mimic: Mimic,
+});
 class GameRoom extends Room {
   static onAuth = matchmakingAuth;
 
   onCreate() {
     this.maxClients = 16;
+    this.matchPlayers = new Map();
     this.setState(new GameState(this.maxClients));
     this.onMessage('lobby:start', client => {
       if (this.state.phase !== 'waiting' || !this.state.players.has(client.sessionId)
@@ -156,33 +228,93 @@ class GameRoom extends Room {
         client.send('lobby:error', 'Only the host can start a waiting lobby.');
         return;
       }
-      this.state.phase = 'started';
-      this.lock();
-      this.publishLobby();
+      this.startMatch(client);
     });
-    this.onMessage('move', (client, data) => {
-      if (this.state.phase !== 'started' || !client.userData) return;
-      const now = Date.now();
-      const meta = client.userData;
-      if (!data || typeof data !== 'object' || !Number.isFinite(data.dx) || !Number.isFinite(data.dz) || Math.abs(data.dx) > 1 || Math.abs(data.dz) > 1) return;
-      if (now - meta.lastMove < 50) return;
-      const elapsed = Math.min(now - meta.lastMove, 100) / 1000;
-      meta.lastMove = now;
-      const player = this.state.players.get(client.sessionId);
-      if (player) {
-        const speed = 5;
-        player.x = Math.max(-14, Math.min(14, player.x + data.dx * speed * elapsed));
-        player.z = Math.max(-14, Math.min(14, player.z + data.dz * speed * elapsed));
+    this.onMessage('maze:input', (client, data) => {
+      if (this.state.phase !== 'started') return;
+      const controls = this.matchPlayers.get(client.sessionId);
+      const input = controls && readMazeInput(data);
+      if (!input) return;
+      const now = performance.now();
+      if (input.forward || input.strafe) {
+        if (now < controls.nextMoveInputAt) return;
+        controls.nextMoveInputAt = now + minimumMoveInputInterval;
       }
+      controls.input = input;
+      controls.expiresAt = now + inputTimeout;
     });
     this.onMessage('chat', (client, data) => {
-      if (this.state.phase !== 'started' || !client.userData) return;
+      if (this.state.phase !== 'started' || !this.matchPlayers.has(client.sessionId)) return;
       const meta = client.userData;
       if (Date.now() - meta.lastChat < 500) return;
       meta.lastChat = Date.now();
       if (typeof data?.message !== 'string' || data.message.length < 1 || data.message.length > 200) return;
       this.broadcast('chat', { username: meta.username, message: data.message });
     });
+  }
+
+  startMatch(client) {
+    const players = [...this.state.players.values()];
+    let spawns;
+    let enemy;
+    try {
+      spawns = choosePlayerSpawns(layout, maze, dimensions.playerRadius, players.length);
+      enemy = createEnemy({
+        layout,
+        maze,
+        players: spawns.map(({ position }) => position),
+        onCapture: player => this.markCaught(player),
+      });
+      if (!enemy) throw new Error('The match has no valid mimic spawn.');
+    } catch (error) {
+      console.error('Could not prepare the maze match.', error);
+      client.send('lobby:error', 'Could not start the maze. Try again.');
+      return;
+    }
+
+    for (const [index, player] of players.entries()) {
+      const { position, yaw } = spawns[index];
+      player.x = position.x;
+      player.z = position.z;
+      player.yaw = yaw;
+      this.matchPlayers.set(player.id, {
+        player, sprint: createSprint(), input: { ...idleInput, yaw, pitch: 0 },
+        expiresAt: 0, nextMoveInputAt: 0, observed: null,
+      });
+    }
+    this.enemy = enemy;
+    this.state.mimic = new Mimic(enemy);
+    this.state.phase = 'started';
+    this.lock();
+    this.publishLobby();
+    this.setSimulationInterval(elapsedMs => this.simulate(elapsedMs), simulationInterval);
+  }
+
+  simulate(elapsedMs) {
+    const elapsed = Math.max(0, Math.min(elapsedMs, 50)) / 1000;
+    const now = performance.now();
+    const players = [];
+    for (const controls of this.matchPlayers.values()) {
+      const { player, sprint, input, expiresAt } = controls;
+      const { forward, strafe, sprintHeld } = now < expiresAt ? input : idleInput;
+      player.yaw = input.yaw;
+      player.pitch = input.pitch;
+      const { x, z } = player;
+      const sprinted = stepPlayer(maze, player, sprint, elapsed, { forward, strafe, sprintHeld, yaw: player.yaw });
+      const moved = x !== player.x || z !== player.z;
+      player.stamina = sprint.fraction;
+      controls.observed = { yaw: player.yaw, forward: moved ? forward : 0, strafe: moved ? strafe : 0, sprinted };
+      players.push(player);
+    }
+    if (players.length === 0) return;
+    this.enemy.update(elapsed, players, 0, null, null, player => this.matchPlayers.get(player.id)?.observed);
+    this.state.mimic.updateFrom(this.enemy);
+  }
+
+  markCaught(player) {
+    if (this.matchPlayers.get(player.id)?.player !== player) return;
+    this.matchPlayers.delete(player.id);
+    player.caught = true;
   }
 
   publishLobby() {
@@ -203,7 +335,7 @@ class GameRoom extends Room {
     if (players.size >= this.maxClients) throw new Error('This lobby is full.');
     if (memberships.has(sub)) throw new Error('Your account is already in a lobby or game.');
     memberships.set(sub, client);
-    client.userData = { sub, username, lastMove: Date.now(), lastChat: 0 };
+    client.userData = { sub, username, lastChat: 0 };
     if (!players.size) {
       this.state.hostId = client.sessionId;
       this.state.lobbyName = `${username}’s lobby`;
@@ -213,6 +345,7 @@ class GameRoom extends Room {
   }
 
   onLeave(client) {
+    this.matchPlayers.delete(client.sessionId);
     const sub = client.userData?.sub;
     if (memberships.get(sub) === client) memberships.delete(sub);
     const { players } = this.state;

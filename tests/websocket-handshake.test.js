@@ -1,21 +1,47 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { layout } from '../shared/maze/layout.js';
+import { createMaze, dimensions } from '../shared/maze/maze.js';
 
 const gameDirectory = new URL('../server/game/', import.meta.url);
 const requireGame = createRequire(new URL('package.json', gameDirectory));
 const jwt = requireGame('jsonwebtoken');
 const { Protocol } = requireGame('@colyseus/core');
+const coreManifest = new URL('../package.json', pathToFileURL(requireGame.resolve('@colyseus/core')));
+const coreModule = new URL(requireGame(fileURLToPath(coreManifest)).exports['.'].import, coreManifest);
 const requireTransport = createRequire(requireGame.resolve('@colyseus/ws-transport'));
 const WebSocket = requireTransport('ws');
+const maze = createMaze(layout);
+const radius = dimensions.playerRadius;
+const positionOf = ({ x, z }) => ({ x, z });
+const distanceFrom = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const spawnKey = ({ x, z }) => `${x},${z}`;
+
+function nearestWall(position) {
+  const directions = [
+    { dx: 0, dz: -1, yaw: 0 },
+    { dx: 1, dz: 0, yaw: -Math.PI / 2 },
+    { dx: 0, dz: 1, yaw: Math.PI },
+    { dx: -1, dz: 0, yaw: Math.PI / 2 },
+  ];
+  return directions.map(direction => {
+    const { dx, dz } = direction;
+    let distance = 0;
+    while (maze.canOccupy(position.x + dx * distance, position.z + dz * distance, radius)) {
+      distance += 0.025;
+    }
+    return { ...direction, distance };
+  }).reduce((nearest, wall) => wall.distance < nearest.distance ? wall : nearest);
+}
 
 function openHandshake(url, { origin, token }) {
   const socket = new WebSocket(url, {
@@ -56,10 +82,41 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
   await writeFile(launcher, `
     import { writeFile } from 'node:fs/promises';
     import { gameServerReady, httpServer } from ${JSON.stringify(new URL('index.js', gameDirectory).href)};
+    import { matchMaker } from ${JSON.stringify(coreModule.href)};
     await gameServerReady;
+    process.on('message', ({ roomId, sessionId, capture, failPlacement }) => {
+      const room = matchMaker.getLocalRoomById(roomId);
+      if (failPlacement) {
+        const startMatch = room.startMatch;
+        room.startMatch = function (client) {
+          this.startMatch = startMatch;
+          const random = Math.random;
+          Math.random = () => { throw new Error('Forced placement failure for test.'); };
+          try {
+            startMatch.call(this, client);
+          } finally {
+            Math.random = random;
+          }
+        };
+        process.send({ placementFailureReady: roomId });
+        return;
+      }
+      if (capture) {
+        room.enemy.automatic();
+        return;
+      }
+      // Put the real room mimic in capture range without relying on random timing.
+      const target = room.state.players.get(sessionId);
+      Object.assign(room.enemy.position, { x: target.x, z: target.z });
+      room.enemy.forceState('approaching');
+      room.enemy.update(0, [target]);
+      room.enemy.forceState('chasing');
+    });
     await writeFile(${JSON.stringify(readyFile)}, String(httpServer.address().port));
   `);
-  const server = spawn(process.execPath, [launcher], { cwd: fileURLToPath(gameDirectory), env, stdio: ['ignore', 'ignore', 'inherit'] });
+  const server = spawn(process.execPath, [launcher], {
+    cwd: fileURLToPath(gameDirectory), env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
   const serverExit = once(server, 'exit');
   t.after(async () => {
     server.kill();
@@ -157,6 +214,10 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
       room.onMessage('lobby:error', () => {});
       return room;
     };
+    const sendInput = (room, fields) => room.send('maze:input', {
+      forward: 0, strafe: 0, sprint: false, yaw: 0, pitch: 0, ...fields,
+    });
+    const playerState = (viewer, subject = viewer) => viewer.state.players.get(subject.sessionId);
     async function until(predicate) {
       for (let tries = 0; tries < 150; tries++) {
         if (predicate()) return;
@@ -165,22 +226,84 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
       assert.fail('Expected a live lobby or gameplay update.');
     }
 
+    let nextRequestId = 0;
+    function watchMembership(room) {
+      const responses = [];
+      room.onMessage('membership:status', data => responses.push(data));
+      return {
+        responses,
+        async request(extra = {}) {
+          const requestId = ++nextRequestId;
+          room.send('membership:request', { ...extra, requestId });
+          await until(() => responses.some(reply => reply.requestId === requestId));
+          const reply = responses.find(response => response.requestId === requestId);
+          assert.deepEqual(reply, { requestId, inGame: reply.inGame });
+          assert.equal(typeof reply.inGame, 'boolean');
+          return reply.inGame;
+        },
+      };
+    }
+
     const spectator = await track(player('spectator').joinOrCreate('lobby-directory'));
+    const hostDirectory = await track(player('host').joinOrCreate('lobby-directory'));
+    const guestDirectory = await track(player('guest').joinOrCreate('lobby-directory'));
+    assert.equal(hostDirectory.roomId, spectator.roomId);
+    assert.equal(guestDirectory.roomId, spectator.roomId);
     let lobbies;
     spectator.onMessage('lobbies', snapshot => { lobbies = snapshot; });
+    hostDirectory.onMessage('lobbies', () => {});
+    guestDirectory.onMessage('lobbies', () => {});
+    const spectatorMembership = watchMembership(spectator);
+    const hostMembership = watchMembership(hostDirectory);
+    const guestMembership = watchMembership(guestDirectory);
     spectator.send('lobbies:request');
     await until(() => lobbies?.length === 0);
     assert.deepEqual(lobbies, []);
+    assert.equal(await hostMembership.request(), false);
 
     const host = await track(player('host').create('game'));
     const guest = await track(player('guest').joinById(host.roomId));
     await until(() => host.state.players?.size === 2 && guest.state.players?.size === 2);
+    assert.equal(await hostMembership.request(), true);
+    assert.equal(await guestMembership.request(), true);
+    for (const requestId of [0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+      spectator.send('membership:request', { requestId });
+    }
+    assert.equal(await spectatorMembership.request({ sub: 'host', sessionId: host.sessionId }), false);
+    assert.equal(spectatorMembership.responses.length, 1);
     assert.equal(guest.state.hostId, host.sessionId);
     const deniedStart = new Promise(resolve => guest.onMessage('lobby:error', resolve));
     guest.send('lobby:start');
     assert.match(await deniedStart, /Only the host/);
     assert.equal(guest.state.phase, 'waiting');
+    const waitingPosition = positionOf(playerState(guest));
+    sendInput(guest, { forward: 1, sprint: true, yaw: 1, pitch: 1 });
+    await delay(100);
+    assert.deepEqual(positionOf(playerState(host, guest)), waitingPosition);
+    assert.equal(playerState(host, guest).pitch, 0);
+    assert.equal(playerState(host, guest).stamina, 1);
+    assert.equal(host.state.mimic, undefined);
 
+    await until(() => lobbies.some(lobby => lobby.id === host.roomId && lobby.count === 2));
+    const waitingPlayers = host.state.players.toJSON();
+    const waitingListing = lobbies.find(lobby => lobby.id === host.roomId);
+    const fixtureMessages = on(server, 'message', { signal: AbortSignal.timeout(3000) });
+    server.send({ roomId: host.roomId, failPlacement: true });
+    for await (const [message] of fixtureMessages) {
+      if (message?.placementFailureReady === host.roomId) break;
+    }
+    const placementError = new Promise(resolve => host.onMessage('lobby:error', resolve));
+    host.send('lobby:start');
+    assert.match(await placementError, /Could not start the maze/);
+    await delay(100);
+    for (const room of [host, guest]) {
+      assert.equal(room.state.phase, 'waiting');
+      assert.equal(room.state.mimic, undefined);
+      assert.deepEqual(room.state.players.toJSON(), waitingPlayers);
+    }
+    assert.deepEqual(lobbies.find(lobby => lobby.id === host.roomId), waitingListing);
+
+    const other = await track(player('other_match').create('game'));
     const reserve = await fetch(`${endpoint}/matchmake/joinById/${host.roomId}`, {
       method: 'POST', headers: { ...headersFor('late'), 'Content-Type': 'application/json' }, body: '{}',
     }).then(response => response.json());
@@ -194,10 +317,103 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     assert.equal(before[0], before[1]);
     await assert.rejects(player('late').consumeSeatReservation(reserve), /no longer waiting/);
     await assert.rejects(player('late').joinById(host.roomId));
-    host.send('move', { dx: 1, dz: 0 });
-    guest.send('move', { dx: 0, dz: 1 });
-    await until(() => guest.state.players.get(host.sessionId)?.x > 0
-      && host.state.players.get(guest.sessionId)?.z > 0);
+    const [hostSpawn, guestSpawn] = [playerState(host).toJSON(), playerState(guest).toJSON()];
+    assert.notEqual(spawnKey(hostSpawn), spawnKey(guestSpawn));
+    for (const spawnPoint of [hostSpawn, guestSpawn]) {
+      assert.ok(maze.canOccupy(spawnPoint.x, spawnPoint.z, radius));
+      assert.equal(spawnPoint.stamina, 1);
+      assert.equal(spawnPoint.pitch, 0);
+      assert.equal(spawnPoint.caught, false);
+    }
+
+    other.send('lobby:start');
+    await until(() => other.state.phase === 'started' && host.state.mimic && guest.state.mimic);
+    const otherSpawn = positionOf(playerState(other));
+    const mimicFields = ['x', 'z', 'yaw', 'headYaw', 'lookPitch', 'revealed'];
+    await until(() => mimicFields.every(field => host.state.mimic[field] === guest.state.mimic[field]));
+    const mimicOrigin = positionOf(host.state.mimic);
+    await until(() => distanceFrom(host.state.mimic, mimicOrigin) > 0.1);
+    assert.deepEqual(positionOf(playerState(host, guest)), positionOf(guestSpawn));
+    assert.equal(host.state.players.has(other.sessionId), false);
+    assert.equal(other.state.players.has(host.sessionId), false);
+    const otherChat = [];
+    other.onMessage('chat', message => otherChat.push(message));
+    const sameRoomChat = [];
+    guest.onMessage('chat', message => sameRoomChat.push(message));
+    host.send('chat', { message: 'Meet in the maze.' });
+    await until(() => sameRoomChat.length > 0);
+    assert.deepEqual(sameRoomChat, [{ username: 'host', message: 'Meet in the maze.' }]);
+
+    sendInput(host, { forward: 1, sprint: true, yaw: hostSpawn.yaw, pitch: 0.3 });
+    sendInput(guest, { forward: 1, yaw: guestSpawn.yaw + 2 * Math.PI, pitch: -10 });
+    await until(() => {
+      const hostSeenByGuest = playerState(guest, host);
+      const guestSeenByHost = playerState(host, guest);
+      return distanceFrom(hostSeenByGuest, hostSpawn) > 0.2
+        && distanceFrom(guestSeenByHost, guestSpawn) > 0.2
+        && hostSeenByGuest.stamina < 1;
+    });
+    assert.ok(Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
+    assert.ok(Math.abs(playerState(host, guest).pitch + Math.PI / 2 - 0.01) < 1e-6);
+    assert.ok(Math.abs(Math.cos(playerState(host, guest).yaw) - Math.cos(guestSpawn.yaw)) < 1e-6);
+    assert.deepEqual(positionOf(playerState(other)), otherSpawn);
+
+    await delay(350);
+    const stoppedHost = positionOf(playerState(guest, host));
+    sendInput(host, { forward: 2, yaw: 1, pitch: 1 });
+    sendInput(host, { forward: 1, yaw: 1, pitch: NaN });
+    await delay(150);
+    assert.deepEqual(positionOf(playerState(guest, host)), stoppedHost);
+    assert.ok(Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
+
+    const wallOrigin = positionOf(playerState(guest));
+    const wall = nearestWall(wallOrigin);
+    for (let i = 0; i < 22; i++) {
+      sendInput(guest, { forward: 1, sprint: true, yaw: wall.yaw });
+      await delay(50);
+    }
+    const wallStop = positionOf(playerState(host, guest));
+    assert.ok(maze.canOccupy(wallStop.x, wallStop.z, radius));
+    assert.ok(distanceFrom(wallOrigin, wallStop) >= wall.distance - 0.2);
+    assert.ok(distanceFrom(wallOrigin, wallStop) <= wall.distance + 0.025);
+    assert.ok(!maze.canOccupy(wallStop.x + wall.dx * 0.2, wallStop.z + wall.dz * 0.2, radius));
+    sendInput(guest, { yaw: wall.yaw });
+
+    // Reveal and capture must reach both clients through the shared match state.
+    server.send({ roomId: host.roomId, sessionId: host.sessionId });
+    await until(() => host.state.mimic.revealed && guest.state.mimic.revealed);
+    assert.equal(other.state.mimic.revealed, false);
+    server.send({ roomId: host.roomId, capture: true });
+    await until(() => playerState(host).caught && playerState(guest, host).caught);
+    assert.equal(playerState(guest).caught, false);
+    assert.equal(playerState(other).caught, false);
+    assert.equal(other.state.phase, 'started');
+    assert.deepEqual(positionOf(playerState(other)), otherSpawn);
+    const caughtPosition = positionOf(playerState(host));
+    sendInput(host, { forward: 1, yaw: hostSpawn.yaw });
+    host.send('chat', { message: 'This player has already been caught.' });
+    await delay(150);
+    assert.deepEqual(positionOf(playerState(guest, host)), caughtPosition);
+    assert.equal(sameRoomChat.length, 1);
+    assert.deepEqual(otherChat, []);
+    assert.equal(await hostMembership.request(), true);
+    await host.leave();
+    await until(() => !guest.state.players.has(host.sessionId));
+    assert.equal(await hostMembership.request(), false);
+    assert.equal(await guestMembership.request(), true);
+    assert.equal(guest.state.phase, 'started');
+    assert.ok(guest.state.mimic);
+    const survivorPosition = positionOf(playerState(guest));
+    sendInput(guest, { forward: 1, yaw: wall.yaw + Math.PI });
+    await until(() => distanceFrom(playerState(guest), survivorPosition) > 0.1);
+    const hostRematch = await track(player('host').create('game'));
+    assert.notEqual(hostRematch.roomId, host.roomId);
+    assert.equal(await hostMembership.request(), true);
+    await until(() => lobbies.some(lobby => lobby.id === hostRematch.roomId));
+    hostRematch.connection.close();
+    await until(() => !lobbies.some(lobby => lobby.id === hostRematch.roomId));
+    assert.equal(await hostMembership.request(), false);
+    assert.equal(await guestMembership.request(), true);
 
     const left = await track(player('left').create('game'));
     const right = await track(player('right').create('game'));
@@ -234,9 +450,10 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     const listing = () => lobbies.find(lobby => lobby.id === full.roomId);
     await until(() => listing()?.count === 16 && listing().capacity === 16);
     assert.equal(full.state.phase, 'waiting');
-    await fillers[0].leave();
-    await until(() => listing()?.count === 15);
     full.send('lobby:start');
-    await until(() => !listing());
+    await until(() => full.state.phase === 'started' && !listing());
+    const fullSpawns = [...full.state.players.values()];
+    assert.equal(new Set(fullSpawns.map(spawnKey)).size, 16);
+    assert.ok(fullSpawns.every(({ x, z }) => maze.canOccupy(x, z, radius)));
   });
 });

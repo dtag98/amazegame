@@ -1,12 +1,10 @@
-import { PCFSoftShadowMap, PerspectiveCamera, WebGLRenderer } from 'three';
-import { createExplorationSuit } from '../src/exploration-suit.js';
 import { createEnemy } from './enemy.js';
 import { layout } from './layout.js';
-import { movementVector } from './keyboard-motion.js';
-import { createMaze, dimensions, movePlayer } from './maze.js';
+import { createMazeView } from './maze-view.js';
+import { createMaze, dimensions } from './maze.js';
 import { createMicrophone } from './microphone.js';
 import { createMinimap, debugSettings } from './minimap.js';
-import { createScene } from './scene.js';
+import { stepPlayer } from '../../shared/maze/player-motion.js';
 import { choosePlayerSpawn } from './spawn.js';
 import { createSprint } from './sprint.js';
 import { createVoiceClips, voiceClipSettings } from './voice-clips.js';
@@ -29,7 +27,6 @@ const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
 const heldKeys = new Set();
 const mouseSensitivity = 0.002;
 const pitchLimit = Math.PI / 2 - 0.01;
-const revealedHeadTilt = Math.PI / 24;
 
 function startPlaytest() {
   const maze = createMaze(layout);
@@ -90,23 +87,18 @@ function startPlaytest() {
   }
 
   resetSpawns();
-  const renderer = new WebGLRenderer({ antialias: true });
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = PCFSoftShadowMap;
-  const camera = new PerspectiveCamera(75, 1, 0.05, 120);
-  camera.rotation.order = 'YXZ';
-  const scene = createScene(maze, dimensions.wallHeight, camera);
-  const { root: enemyModel, helmet: enemyHelmet } = createExplorationSuit({ height: 1.7 });
-  enemyHelmet.rotation.order = 'YXZ';
-  scene.add(enemyModel);
+  const mazeView = createMazeView(view, maze);
+  const enemyModel = mazeView.addSuit();
   const minimap = createMinimap(maze, debugSettings, {
     getEnemy: () => enemy,
     reset: resetSpawns,
     voice: { count: () => clips.count, playLatest: () => clips.playLatest(microphone.context) },
   });
   minimap?.setPlaying(false);
-  const canvas = renderer.domElement;
-  view.append(canvas);
+  const { canvas } = mazeView;
+  window.addEventListener('pagehide', ({ persisted }) => {
+    if (!persisted) mazeView.dispose();
+  });
 
   const isPlaying = () => !caught && document.pointerLockElement === canvas;
 
@@ -125,13 +117,6 @@ function startPlaytest() {
     } else {
       voiceNoticeTime = 0;
     }
-  }
-
-  function resize() {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(view.clientWidth, view.clientHeight, false);
-    camera.aspect = view.clientWidth / view.clientHeight;
-    camera.updateProjectionMatrix();
   }
 
   function showLockError() {
@@ -217,46 +202,41 @@ function startPlaytest() {
   });
   window.addEventListener('blur', clearInput);
   document.addEventListener('visibilitychange', clearInput);
-  window.addEventListener('resize', resize);
-  resize();
 
   let lastFrame = performance.now();
-  renderer.setAnimationLoop(now => {
+  mazeView.setAnimationLoop(now => {
     const elapsed = Math.min((now - lastFrame) / 1000, 0.05);
     lastFrame = now;
     const playing = isPlaying();
     const forward = Number(heldKeys.has('KeyW')) - Number(heldKeys.has('KeyS'));
     const strafe = Number(heldKeys.has('KeyD')) - Number(heldKeys.has('KeyA'));
-    const direction = movementVector(forward, strafe, yaw);
-
-    const move = playing && (forward || strafe) ? distance => {
-      const dx = direction.x * distance;
-      const dz = direction.z * distance;
-      const { x, z } = position;
-      movePlayer(maze, position, dx, dz, dimensions.playerRadius);
-      return position.x !== x || position.z !== z;
-    } : undefined;
-    const sprinted = sprint.update(elapsed, heldKeys.has('ShiftLeft'), move);
+    const sprinted = stepPlayer(maze, position, sprint, elapsed, {
+      forward: playing ? forward : 0,
+      strafe: playing ? strafe : 0,
+      sprintHeld: heldKeys.has('ShiftLeft'),
+      yaw,
+    });
     const stamina = sprint.fraction;
     staminaBar.value = stamina;
     staminaBar.hidden = !playing || stamina >= 1;
     const voice = microphone.update(elapsed);
     if (playing) clips.sample(elapsed, voice.loud);
 
-    enemyModel.visible = Boolean(enemy);
     if (enemy) {
       if (playing) {
         enemy.update(elapsed, players, yaw, { forward, strafe, sprinted }, voice.detected ? position : null);
         if (enemy.caught) showCaught();
       }
-      enemyModel.position.x = enemy.position.x;
-      enemyModel.position.z = enemy.position.z;
-      enemyModel.rotation.y = enemy.yaw;
-      enemyHelmet.rotation.x = enemy.lookPitch;
-      enemyHelmet.rotation.y = enemy.headYaw;
-      const revealed = enemy.state === 'chasing' || enemy.state === 'searching';
-      enemyHelmet.rotation.z = revealed ? revealedHeadTilt : 0;
+      enemyModel.setPose({
+        ...enemy.position,
+        yaw: enemy.yaw,
+        pitch: enemy.lookPitch,
+        headYaw: enemy.headYaw,
+        revealed: enemy.state === 'chasing' || enemy.state === 'searching',
+      });
       minimap?.update(position, enemy, isPlaying(), now);
+    } else {
+      enemyModel.setPose(null);
     }
 
     const disguised = enemy?.state === 'cautious' || enemy?.state === 'trusted';
@@ -274,9 +254,7 @@ function startPlaytest() {
     voiceIndicator.hidden = !isPlaying() || !voiceLabel;
     if (voiceLabel && voiceIndicator.textContent !== voiceLabel) voiceIndicator.textContent = voiceLabel;
 
-    camera.position.set(position.x, dimensions.eyeHeight, position.z);
-    camera.rotation.set(pitch, yaw, 0);
-    renderer.render(scene, camera);
+    mazeView.render({ ...position, yaw, pitch });
   });
 }
 

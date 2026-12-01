@@ -1,4 +1,13 @@
-export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed }) {
+const consentedClose = 4000;
+const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
+
+export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, timing = {} }) {
+  const {
+    leaveTimeoutMs = 1500,
+    recoveryTimeoutMs = 10000,
+    membershipPollMs = 200,
+    directoryTimeoutMs = 3000,
+  } = timing;
   const find = id => document.getElementById(id);
   const browser = find('lobby-browser');
   const title = find('lobby-browser-title');
@@ -14,6 +23,9 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   const rows = new Map();
   let directory;
   let room;
+  let leaving;
+  let returnedMessage;
+  let nextRequestId = 0;
   let busy = false;
   let epoch = 0;
   let started = false;
@@ -26,6 +38,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
 
   function showBrowser() {
     waiting.hidden = true;
+    create.disabled = busy;
     browser.hidden = false;
     title.focus();
     refresh();
@@ -69,7 +82,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   }
 
   function renderRoom(active, state) {
-    if (room !== active || !state?.players?.has(active.sessionId)) return;
+    if (room !== active || leaving || !state?.players?.has(active.sessionId)) return;
     if (state.phase === 'started') {
       if (started) return;
       started = true;
@@ -110,7 +123,8 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   }
 
   async function enter(admit, lobbyId) {
-    if (busy || room || !directory) return;
+    if (busy || room || leaving || !directory) return;
+    returnedMessage = undefined;
     busy = true;
     create.disabled = true;
     const version = epoch;
@@ -129,15 +143,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
         start.disabled = false;
         status.textContent = message;
       });
-      joined.onLeave(() => {
-        if (room !== joined) return;
-        room = undefined;
-        if (started) onGameClosed();
-        started = false;
-        status.textContent = 'You left the lobby or game. Choose a lobby to rejoin.';
-        if (directory) showBrowser();
-        else onAccount();
-      });
+      joined.onLeave(code => finishRoomLeave(joined, code));
       joined.onStateChange(state => renderRoom(joined, state));
       renderRoom(joined, joined.state);
     } catch (error) {
@@ -149,55 +155,210 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     } finally {
       if (version === epoch) {
         busy = false;
-        create.disabled = !directory;
+        create.disabled = !directory || Boolean(room || leaving);
       }
     }
   }
 
+  function closeGame() {
+    if (!started) return;
+    started = false;
+    onGameClosed();
+  }
+
+  function beginExit(active, message = defaultLeaveMessage) {
+    leaving = { room: active, message, controller: new AbortController(), verifyMembership: false };
+    create.disabled = leave.disabled = true;
+    browser.hidden = waiting.hidden = true;
+    status.textContent = message;
+    return leaving;
+  }
+
+  function leaveRoom(active, message) {
+    if (!active || active !== room || leaving) return;
+    const exit = beginExit(active, message);
+    exit.timer = setTimeout(() => forceRoomLeave(exit), leaveTimeoutMs);
+    closeGame();
+    if (active.connection?.isOpen !== false) {
+      // Colyseus acknowledges a consented leave after the server removes the membership.
+      void active.leave().catch(() => forceRoomLeave(exit));
+    }
+  }
+
+  function closeConnection(active, consented) {
+    if (active && active.connection?.isOpen !== false) {
+      void active.leave(consented).catch(() => {});
+    }
+  }
+
+  function forceRoomLeave(exit) {
+    const active = exit.room;
+    if (leaving !== exit || room !== active) return;
+    exit.verifyMembership = true;
+    closeConnection(active, false);
+    finishRoomLeave(active);
+  }
+
+  function finishRoomLeave(active, code) {
+    if (room !== active) return;
+    const exit = leaving ?? beginExit(active);
+    room = undefined;
+    clearTimeout(exit.timer);
+    exit.verifyMembership ||= code !== consentedClose;
+    closeGame();
+    void recoverExit(exit);
+  }
+
+  async function openDirectory(version, signal, timeoutMs) {
+    if (signal?.aborted) return false;
+    const joining = client.joinOrCreate('lobby-directory');
+    let joined;
+    if (signal) {
+      let cancelled = false;
+      let timer;
+      let cancel;
+      try {
+        joined = await new Promise((resolve, reject) => {
+          cancel = () => {
+            cancelled = true;
+            resolve();
+          };
+          signal.addEventListener('abort', cancel, { once: true });
+          timer = setTimeout(cancel, timeoutMs);
+          joining.then(connection => {
+            if (cancelled) closeConnection(connection);
+            else resolve(connection);
+          }, reject);
+        });
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+      }
+    } else {
+      joined = await joining;
+    }
+    if (!joined) return false;
+    if (version !== epoch || signal?.aborted) {
+      closeConnection(joined);
+      return false;
+    }
+
+    directory = joined;
+    joined.onMessage('lobbies', lobbies => { if (directory === joined) renderDirectory(lobbies); });
+    joined.onLeave(() => {
+      if (directory !== joined) return;
+      directory = undefined;
+      if (room || leaving) return;
+      if (returnedMessage) {
+        const exit = beginExit(undefined, returnedMessage);
+        returnedMessage = undefined;
+        exit.reopened = true;
+        void recoverExit(exit);
+        return;
+      }
+      browser.hidden = true;
+      onAccount();
+      status.textContent = 'Lobby directory disconnected. Connect to try again.';
+    });
+    return true;
+  }
+
+  function waitForRelease(joined, signal, deadline) {
+    return new Promise(resolve => {
+      const requestId = ++nextRequestId;
+      let settled = false;
+      function finish(released) {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        stopStatus?.();
+        signal.removeEventListener('abort', cancel);
+        resolve(released);
+      }
+      const cancel = () => finish(false);
+      const stopStatus = joined.onMessage('membership:status', status => {
+        if (directory === joined && status?.requestId === requestId && status.inGame === false) finish(true);
+      });
+      function poll() {
+        if (directory !== joined || signal.aborted || performance.now() >= deadline) return finish(false);
+        try { joined.send('membership:request', { requestId }); }
+        catch { finish(false); }
+      }
+      signal.addEventListener('abort', cancel, { once: true });
+      const timer = setInterval(poll, membershipPollMs);
+      poll();
+    });
+  }
+
+  function recoverExit(exit) {
+    if (exit.recovery) return exit.recovery;
+    const signal = exit.controller.signal;
+    const deadline = performance.now() + recoveryTimeoutMs;
+    exit.recovery = (async () => {
+      try {
+        while (!signal.aborted && performance.now() < deadline) {
+          if (!directory && !await openDirectory(epoch, signal, Math.min(directoryTimeoutMs, deadline - performance.now()))) break;
+          if (signal.aborted) return false;
+          const joined = directory;
+          if (!joined) continue;
+          if (exit.verifyMembership) {
+            if (await waitForRelease(joined, signal, deadline)) exit.verifyMembership = false;
+            if (signal.aborted) return false;
+            if (directory !== joined) continue;
+            if (exit.verifyMembership) break;
+          }
+          leaving = undefined;
+          leave.disabled = false;
+          returnedMessage = exit.reopened ? undefined : exit.message;
+          status.textContent = exit.message;
+          showBrowser();
+          return true;
+        }
+      } catch {
+        // A manual Connect retries the membership check if the directory could not be reached.
+      }
+      if (leaving === exit) {
+        onAccount();
+        status.textContent = `${exit.message} Connect to reopen Waiting Lobbies.`;
+      }
+      return false;
+    })().finally(() => { exit.recovery = undefined; });
+    return exit.recovery;
+  }
+
   create.addEventListener('click', () => enter(() => client.create('game')));
   start.addEventListener('click', () => {
-    if (!room || start.disabled) return;
+    if (!room || leaving || start.disabled) return;
     start.disabled = true;
     room.send('lobby:start');
   });
-  leave.addEventListener('click', async () => {
-    const active = room;
-    if (!active || leave.disabled) return;
-    leave.disabled = true;
-    try { await active.leave(); }
-    finally { leave.disabled = false; }
-  });
+  leave.addEventListener('click', () => leaveRoom(room));
 
   return {
     async open() {
-      const version = ++epoch;
-      const joined = await client.joinOrCreate('lobby-directory');
-      if (version !== epoch) {
-        await joined.leave();
-        return;
-      }
-      directory = joined;
-      joined.onMessage('lobbies', lobbies => { if (directory === joined) renderDirectory(lobbies); });
-      joined.onLeave(() => {
-        if (directory !== joined) return;
-        directory = undefined;
-        if (!room) {
-          browser.hidden = true;
-          onAccount();
-          status.textContent = 'Lobby directory disconnected. Connect to try again.';
-        }
-      });
-      create.disabled = false;
+      if (leaving) return !room && recoverExit(leaving);
+      if (!await openDirectory(epoch)) return false;
+      status.textContent = '';
       showBrowser();
       return true;
+    },
+    leaveMatch(active = room, message) {
+      if (started || leaving) leaveRoom(active, message);
     },
     close() {
       epoch++;
       busy = false;
-      const connections = [room, directory];
-      room = directory = undefined;
-      started = false;
-      for (const connection of connections) connection?.leave();
+      const active = room ?? leaving?.room;
+      const joined = directory;
+      const interrupted = Boolean(leaving);
+      clearTimeout(leaving?.timer);
+      leaving?.controller.abort();
+      room = directory = leaving = undefined;
+      returnedMessage = undefined;
+      closeGame();
+      closeConnection(active, interrupted ? false : undefined);
+      closeConnection(joined);
+      leave.disabled = false;
       renderDirectory([]);
       roster.replaceChildren();
       browser.hidden = waiting.hidden = true;

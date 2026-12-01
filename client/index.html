@@ -50,10 +50,17 @@
         <ul id="lobby-roster" aria-label="Players in this lobby"></ul>
       </section>
       <section id="play" hidden>
-        <p>Move with WASD. Chat messages are shown as text.</p>
+        <div class="maze-controls">
+          <button id="enter-maze" type="button">Enter Maze</button>
+          <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="play">Fullscreen</button>
+          <progress id="maze-stamina" max="1" value="1" aria-label="Sprint stamina" hidden></progress>
+          <button id="leave-game" class="secondary" type="button">Leave Game</button>
+          <p id="fullscreen-status" role="status"></p>
+        </div>
+        <p class="maze-instructions">WASD to move, Left Shift to sprint, Escape to release the mouse.</p>
         <div id="scene"></div>
         <form id="chat">
-          <input name="message" maxlength="200" placeholder="Chat">
+          <input name="message" maxlength="200" aria-label="Chat message" placeholder="Chat">
           <button>Send</button>
         </form>
         <ul id="messages"></ul>

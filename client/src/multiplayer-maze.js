@@ -1,0 +1,247 @@
+import { createMazeView } from '../Game stuff/maze-view.js';
+import { enemySettings } from '../../shared/maze/enemy.js';
+import { layout } from '../../shared/maze/layout.js';
+import { createMaze, dimensions } from '../../shared/maze/maze.js';
+import { smoothMazePosition } from './maze-presentation.js';
+
+const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
+const inputIntervalMs = 50;
+const mouseSensitivity = 0.002;
+const pitchLimit = Math.PI / 2 - 0.01;
+
+function angleDifference(angle, target) {
+  return Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
+}
+
+function createActor(view, maze, pose, radius) {
+  const suit = view.addSuit({ fitWalls: true });
+  const current = { ...pose };
+  let target = pose;
+  suit.setPose(current);
+
+  return {
+    update(pose) { target = pose; },
+    render(blend) {
+      smoothMazePosition(maze, current, target, blend, radius);
+      current.yaw += angleDifference(current.yaw, target.yaw) * blend;
+      current.pitch += (target.pitch - current.pitch) * blend;
+      current.headYaw += angleDifference(current.headYaw, target.headYaw) * blend;
+      current.revealed = target.revealed;
+      suit.setPose(current);
+    },
+    dispose: suit.dispose,
+  };
+}
+
+function editable(target) {
+  return target?.isContentEditable || target?.closest?.('input, textarea, select');
+}
+
+export function createMultiplayerMaze({ host, enterButton, staminaBar, room, sendInput, onCaught, onLockError, onLockAcquired }) {
+  const maze = createMaze(layout);
+  const view = createMazeView(host, maze);
+  const { canvas } = view;
+  const actors = new Map();
+  const heldKeys = new Set();
+  const listeners = new AbortController();
+  const cameraPosition = { x: 0, z: 0 };
+  let localPlayer;
+  let mimic;
+  let yaw = 0;
+  let pitch = 0;
+  let lastFrame = performance.now();
+  let lockRequested = false;
+  let returnFocusOnUnlock = false;
+  let inputActive = false;
+  let caught = false;
+  let disposed = false;
+
+  const hasLock = () => document.pointerLockElement === canvas;
+  const canPlay = () => localPlayer && !caught && hasLock() && !editable(document.activeElement);
+  const playing = () => inputActive && canPlay();
+
+  function listen(target, event, handler) {
+    target.addEventListener(event, handler, { signal: listeners.signal });
+  }
+
+  function sendMovement() {
+    sendInput({
+      forward: Number(heldKeys.has('KeyW')) - Number(heldKeys.has('KeyS')),
+      strafe: Number(heldKeys.has('KeyD')) - Number(heldKeys.has('KeyA')),
+      sprint: heldKeys.has('ShiftLeft'),
+      yaw,
+      pitch,
+    });
+  }
+
+  function clearInput() {
+    heldKeys.clear();
+    if (!inputActive) return;
+    inputActive = false;
+    if (localPlayer) sendMovement();
+  }
+
+  function updateControls() {
+    const active = playing();
+    enterButton.hidden = Boolean(active || caught);
+    enterButton.disabled = !localPlayer;
+    staminaBar.value = localPlayer?.stamina ?? 1;
+    staminaBar.hidden = !active || staminaBar.value >= 1;
+  }
+
+  function stopPlaying() {
+    clearInput();
+    if (hasLock()) document.exitPointerLock();
+    updateControls();
+  }
+
+  function syncState(state) {
+    const players = state?.players;
+    const local = players?.get(room.sessionId);
+    if (!local) return;
+    if (!localPlayer) {
+      cameraPosition.x = local.x;
+      cameraPosition.z = local.z;
+      yaw = angleDifference(0, local.yaw);
+      pitch = local.pitch;
+    }
+    localPlayer = local;
+
+    if (local.caught && !caught) {
+      caught = true;
+      stopPlaying();
+      queueMicrotask(() => {
+        if (!disposed) onCaught?.();
+      });
+      return;
+    }
+
+    for (const [id, player] of players) {
+      if (id === room.sessionId || player.caught) continue;
+      // The camera faces -Z, while the suits face +Z.
+      const pose = {
+        x: player.x, z: player.z, yaw: player.yaw + Math.PI, pitch: -player.pitch,
+        headYaw: 0, revealed: false,
+      };
+      const actor = actors.get(id);
+      if (actor) actor.update(pose);
+      else actors.set(id, createActor(view, maze, pose, dimensions.playerRadius));
+    }
+    for (const [id, actor] of actors) {
+      if (players.has(id) && !players.get(id).caught) continue;
+      actor.dispose();
+      actors.delete(id);
+    }
+
+    if (state.mimic) {
+      const { x, z, yaw, lookPitch, headYaw, revealed } = state.mimic;
+      const pose = { x, z, yaw, pitch: lookPitch, headYaw, revealed };
+      if (mimic) mimic.update(pose);
+      else mimic = createActor(view, maze, pose, enemySettings.radius);
+    }
+    updateControls();
+  }
+
+  function showLockError() {
+    if (!lockRequested) return;
+    lockRequested = false;
+    onLockError?.();
+  }
+
+  listen(enterButton, 'click', async () => {
+    if (!localPlayer || caught || hasLock() || lockRequested) return;
+    enterButton.focus();
+    lockRequested = true;
+    try {
+      await canvas.requestPointerLock();
+      if (disposed && hasLock()) document.exitPointerLock();
+    } catch {
+      if (!disposed) showLockError();
+    }
+  });
+  listen(document, 'pointerlockerror', showLockError);
+  listen(document, 'pointerlockchange', () => {
+    if (hasLock()) {
+      lockRequested = false;
+      if (canPlay() && !inputActive) {
+        inputActive = true;
+        returnFocusOnUnlock = true;
+        sendMovement();
+        onLockAcquired?.();
+      } else if (!canPlay()) {
+        document.exitPointerLock();
+      }
+    } else {
+      clearInput();
+    }
+    updateControls();
+    if (!hasLock() && returnFocusOnUnlock) {
+      returnFocusOnUnlock = false;
+      if (!enterButton.hidden && document.hasFocus() && document.activeElement === document.body) {
+        enterButton.focus({ preventScroll: true });
+      }
+    }
+  });
+  listen(document, 'mousemove', event => {
+    if (!playing()) return;
+    yaw = angleDifference(0, yaw - event.movementX * mouseSensitivity);
+    pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch - event.movementY * mouseSensitivity));
+  });
+  listen(window, 'keydown', event => {
+    if (!playing() || editable(event.target) || !movementKeys.has(event.code)) return;
+    event.preventDefault();
+    if (heldKeys.has(event.code)) return;
+    heldKeys.add(event.code);
+    sendMovement();
+  });
+  listen(window, 'keyup', event => {
+    if (heldKeys.delete(event.code)) sendMovement();
+  });
+  listen(window, 'blur', stopPlaying);
+  listen(document, 'focusin', event => {
+    if (editable(event.target)) stopPlaying();
+  });
+  listen(document, 'visibilitychange', () => {
+    if (document.hidden) stopPlaying();
+  });
+
+  room.onStateChange(syncState);
+  const inputTimer = window.setInterval(() => {
+    if (playing()) sendMovement();
+  }, inputIntervalMs);
+  try {
+    updateControls();
+    syncState(room.state);
+    view.setAnimationLoop(now => {
+      const elapsed = Math.max(0, now - lastFrame) / 1000;
+      lastFrame = now;
+      if (!localPlayer) return;
+
+      const blend = 1 - Math.exp(-22 * elapsed);
+      for (const actor of actors.values()) actor.render(blend);
+      mimic?.render(blend);
+      smoothMazePosition(maze, cameraPosition, localPlayer, blend, dimensions.playerRadius);
+      view.render({ ...cameraPosition, yaw, pitch });
+    });
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    listeners.abort();
+    window.clearInterval(inputTimer);
+    room.onStateChange.remove(syncState);
+    stopPlaying();
+    view.dispose();
+    actors.clear();
+    mimic = undefined;
+    localPlayer = undefined;
+    enterButton.hidden = true;
+    staminaBar.hidden = true;
+  }
+
+  return { dispose };
+}

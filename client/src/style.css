@@ -51,7 +51,7 @@ button:disabled { cursor: default; }
 #auth label { display: grid; gap: .25rem; color: var(--muted); }
 #auth input { min-width: 0; border: 1px solid var(--line); border-radius: .3rem; background: var(--page); }
 #logout { margin-block: .9rem; }
-:is(#auth, #account, .lobby-panel) button, #logout {
+:is(#auth, #account, .lobby-panel, .maze-controls) button, #logout {
   border: 1px solid var(--amber);
   border-radius: .3rem;
   min-height: 44px;
@@ -60,13 +60,13 @@ button:disabled { cursor: default; }
   color: var(--page);
   font-weight: 700;
 }
-:is(#auth, #account, .lobby-panel) button:hover:not(:disabled) { background: #e8bf80; }
-.lobby-panel button.secondary, #logout {
+:is(#auth, #account, .lobby-panel, .maze-controls) button:hover:not(:disabled) { background: #e8bf80; }
+:is(.lobby-panel, .maze-controls) button.secondary, #logout {
   border-color: var(--line);
   background: var(--page);
   color: var(--text);
 }
-.lobby-panel button.secondary:hover:not(:disabled), #logout:hover { border-color: var(--amber); background: #27231d; }
+:is(.lobby-panel, .maze-controls) button.secondary:hover:not(:disabled), #logout:hover { border-color: var(--amber); background: #27231d; }
 .lobby-panel button:disabled { background: var(--panel); border-color: var(--line); color: var(--muted); }
 .lobby-heading, .lobby-title, .lobby-actions {
   display: flex;
@@ -107,9 +107,26 @@ button:disabled { cursor: default; }
   #lobby-list li > button { grid-column: 3; grid-row: 1 / span 2; }
 }
 
-/* Keep the existing game view and controls independent of lobby layout. */
 main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; }
-#play { display: flex; gap: 1rem; flex-wrap: wrap; }
-#play form { display: flex; flex-direction: column; gap: .6rem; padding: 1rem; background: #1e293b; border-radius: .5rem; }
-#scene { width: 100%; overflow: hidden; }
-#messages { max-height: 180px; overflow: auto; }
+#play { display: grid; gap: .75rem; }
+.maze-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.maze-controls #leave-game { margin-inline-start: auto; }
+#fullscreen-status { flex-basis: 100%; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+#fullscreen-status:empty { position: absolute; }
+#maze-stamina { width: min(9rem, 40vw); accent-color: var(--amber); }
+.maze-instructions { margin: 0; color: var(--muted); }
+#scene { width: 100%; height: clamp(280px, 64vh, 640px); overflow: hidden; background: #07090c; }
+#scene canvas { display: block; width: 100%; height: 100%; }
+#chat { display: flex; gap: .6rem; }
+#chat input { flex: 1; min-width: 0; }
+#messages { margin: 0; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
+
+#play:fullscreen {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(10rem, 1fr) auto auto;
+  padding: clamp(.75rem, 2vw, 1.5rem);
+  overflow: auto;
+  background: var(--page);
+}
+#play:fullscreen #scene { height: 100%; }
+#play:fullscreen #messages { max-height: min(6rem, 18vh); }

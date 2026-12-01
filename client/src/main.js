@@ -1,6 +1,6 @@
-import * as THREE from 'three';
 import { Client } from 'colyseus.js';
-import { createExplorationSuit } from './exploration-suit.js';
+import { createGameFullscreen } from './game-fullscreen.js';
+import { createMultiplayerMaze } from './multiplayer-maze.js';
 import { createGameSession } from './game-session.js';
 import { createLobbyFlow } from './lobbies.js';
 import './style.css';
@@ -12,47 +12,36 @@ const welcome = document.querySelector('#welcome');
 const connectButton = document.querySelector('#connect-game');
 const logoutButton = document.querySelector('#logout');
 const playArea = document.querySelector('#play');
+const gameControlStatus = document.querySelector('#fullscreen-status');
+const gameFullscreen = createGameFullscreen({
+  container: playArea,
+  button: document.querySelector('#toggle-fullscreen'),
+  status: gameControlStatus,
+});
+const pointerLockError = 'Could not capture the mouse. Click Enter Maze to try again.';
 let csrf = '';
-let scene, camera, renderer, avatar, floor;
-let stopPlayerSync;
-const playerHeight = 1.8;
-const remoteAvatars = new Map();
+let mazeView;
 const gameSession = createGameSession({
-  onChat: message => { const li = document.createElement('li'); li.textContent = `${message.username}: ${message.message}`; document.querySelector('#messages').append(li); },
-  onRoom: joinedRoom => {
+  onChat: message => {
+    const li = document.createElement('li');
+    li.textContent = `${message.username}: ${message.message}`;
+    document.querySelector('#messages').append(li);
+  },
+  onRoom: room => {
     accountArea.hidden = true;
     playArea.hidden = false;
-    setupScene();
-    const syncPlayers = state => {
-      const players = state?.players;
-      if (!players || !avatar) return;
-      const localPlayer = players.get(joinedRoom.sessionId);
-      if (localPlayer) avatar.root.position.set(localPlayer.x, localPlayer.y, localPlayer.z);
-
-      for (const [sessionId, player] of players) {
-        if (sessionId === joinedRoom.sessionId) continue;
-        let suit = remoteAvatars.get(sessionId);
-        if (suit) {
-          const dx = player.x - suit.root.position.x;
-          const dz = player.z - suit.root.position.z;
-          if (dx !== 0 || dz !== 0) suit.root.rotation.y = Math.atan2(dx, dz);
-        } else {
-          suit = createExplorationSuit({ height: playerHeight });
-          remoteAvatars.set(sessionId, suit);
-          scene.add(suit.root);
-        }
-        suit.root.position.set(player.x, player.y, player.z);
-      }
-
-      for (const [sessionId, suit] of remoteAvatars) {
-        if (players.has(sessionId)) continue;
-        suit.dispose();
-        remoteAvatars.delete(sessionId);
-      }
-    };
-    joinedRoom.onStateChange(syncPlayers);
-    stopPlayerSync = () => joinedRoom.onStateChange.remove(syncPlayers);
-    syncPlayers(joinedRoom.state);
+    mazeView = createMultiplayerMaze({
+      host: document.querySelector('#scene'),
+      enterButton: document.querySelector('#enter-maze'),
+      staminaBar: document.querySelector('#maze-stamina'),
+      room,
+      sendInput: gameSession.sendInput,
+      onCaught: () => lobbyFlow.leaveMatch(room, 'You were caught.'),
+      onLockError: () => { gameControlStatus.textContent = pointerLockError; },
+      onLockAcquired: () => {
+        if (gameControlStatus.textContent === pointerLockError) gameControlStatus.textContent = '';
+      },
+    });
   },
 });
 const lobbyFlow = createLobbyFlow({
@@ -63,24 +52,20 @@ const lobbyFlow = createLobbyFlow({
   },
   onStart: room => {
     gameSession.start(true, room).catch(() => {
-      lobbyFlow.close();
-      clearGameView();
-      gameSession.disconnect({ leave: false });
-      accountArea.hidden = false;
-      status.textContent = 'Could not display the game. Connect to try again.';
+      lobbyFlow.leaveMatch(room, 'Could not display the game.');
     });
   },
   onGameClosed: () => {
-    clearGameView();
+    mazeView?.dispose();
+    mazeView = undefined;
+    gameFullscreen.exit();
     gameSession.disconnect({ leave: false });
+    playArea.hidden = true;
+    document.querySelector('#messages').replaceChildren();
+    document.querySelector('#chat').reset();
   },
 });
-const keys = new Set();
-let animationFrame;
-let lastMoveSent = 0;
-const handleKeyDown = event => { if (!['INPUT', 'TEXTAREA'].includes(event.target?.tagName)) keys.add(event.key.toLowerCase()); };
-const handleKeyUp = event => keys.delete(event.key.toLowerCase());
-const clearKeys = () => keys.clear();
+
 async function responseJson(response) {
   const contentType = response.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
@@ -149,7 +134,6 @@ async function openLobbyBrowser() {
   try {
     if (await lobbyFlow.open() && !logoutButton.hidden) {
       accountArea.hidden = true;
-      status.textContent = '';
     }
   } catch {
     if (!logoutButton.hidden) status.textContent = 'Could not open the lobby browser. Try again.';
@@ -159,83 +143,18 @@ async function openLobbyBrowser() {
   }
 }
 connectButton.addEventListener('click', openLobbyBrowser);
-function setupScene() {
-  const host = document.querySelector('#scene');
-  scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x172033);
-  camera = new THREE.PerspectiveCamera(70, host.clientWidth / 360, 0.1, 100);
-  camera.position.set(0, 4, 8);
-  camera.lookAt(0, 0, 0);
-  renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(host.clientWidth, 360);
-  host.replaceChildren(renderer.domElement);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x334466, 2));
-  floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshStandardMaterial({ color: 0x34543d }));
-  floor.rotation.x = -Math.PI / 2;
-  scene.add(floor);
-  avatar = createExplorationSuit({ height: playerHeight });
-  scene.add(avatar.root);
-
-  keys.clear();
-  lastMoveSent = 0;
-  window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('keyup', handleKeyUp);
-  window.addEventListener('blur', clearKeys);
-  const clock = new THREE.Clock();
-  function animate() {
-    animationFrame = requestAnimationFrame(animate);
-    const delta = Math.min(clock.getDelta(), 0.05);
-    let dx = Number(keys.has('d')) - Number(keys.has('a'));
-    let dz = Number(keys.has('s')) - Number(keys.has('w'));
-    const length = Math.hypot(dx, dz);
-    if (length > 0) {
-      dx /= length;
-      dz /= length;
-      const { root } = avatar;
-      root.position.x += dx * 5 * delta;
-      root.position.z += dz * 5 * delta;
-      root.rotation.y = Math.atan2(dx, dz);
-      const now = performance.now();
-      if (gameSession.connected && now - lastMoveSent >= 50) {
-        gameSession.sendMove(dx, dz);
-        lastMoveSent = now;
-      }
-    }
-    renderer.render(scene, camera);
-  }
-  animate();
-}
-document.querySelector('#chat').addEventListener('submit', event => { event.preventDefault(); const input = event.currentTarget.elements.message; gameSession.sendChat(input.value); input.value = ''; });
-function clearGameView() {
-  playArea.hidden = true;
-  cancelAnimationFrame(animationFrame);
-  animationFrame = undefined;
-  stopPlayerSync?.();
-  stopPlayerSync = undefined;
-  keys.clear();
-  window.removeEventListener('keydown', handleKeyDown);
-  window.removeEventListener('keyup', handleKeyUp);
-  window.removeEventListener('blur', clearKeys);
-  document.querySelector('#messages').replaceChildren();
-  document.querySelector('#scene').replaceChildren();
-  for (const suit of remoteAvatars.values()) suit.dispose();
-  remoteAvatars.clear();
-  avatar?.dispose();
-  floor?.geometry.dispose();
-  floor?.material.dispose();
-  renderer?.dispose();
-  renderer = undefined;
-  avatar = undefined;
-  floor = undefined;
-}
+document.querySelector('#leave-game').addEventListener('click', () => lobbyFlow.leaveMatch());
+document.querySelector('#chat').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = event.currentTarget.elements.message;
+  gameSession.sendChat(input.value);
+  input.value = '';
+});
 logoutButton.addEventListener('click', async () => {
   lobbyFlow.close();
-  clearGameView();
-  gameSession.disconnect({ leave: false });
+  accountArea.hidden = true;
   logoutButton.disabled = true;
   try { await request('logout', {}); } catch {}
-  lobbyFlow.close();
-  accountArea.hidden = true;
   logoutButton.hidden = true;
   logoutButton.disabled = false;
   playArea.hidden = true;
