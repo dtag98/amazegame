@@ -119,7 +119,7 @@ test('walking a parallel wall and turning an inner corner keep posed limbs clear
       locomotion.setPose({ x: path[0][0], z: path[0][1], yaw: Math.PI / 2, stepMode: stepModes.idle });
       const restingWidth = suit.root.scale.x;
       if (parallelWall) {
-        assert.ok(restingWidth < 1);
+        near(restingWidth, 1);
         near(suit.root.scale.z, 1);
         // The suit's transverse direction is parallel to the wall after the quarter turn.
         suit.root.updateMatrixWorld(true);
@@ -146,7 +146,8 @@ test('walking a parallel wall and turning an inner corner keep posed limbs clear
           }
           suit.root.updateMatrixWorld(true);
           visitVertices(suit.root, point => {
-            assert.ok(maze.canOccupy(point.x, point.z, 0.0001));
+            assert.ok(maze.canOccupy(point.x, point.z, 0.0001),
+              `vertex ${point.x}, ${point.z} at ${x}, ${z}; visual center ${suit.root.position.x}, ${suit.root.position.z}`);
           });
           const heights = bootHeights(suit);
           assert.ok(Math.min(...heights) > -epsilon);

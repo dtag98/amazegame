@@ -80,7 +80,8 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   const heldKeys = new Set();
   const listeners = new AbortController();
   const cameraPosition = { x: 0, z: 0 };
-  const voice = createMultiplayerVoice(room, micButton, micStatus, audioContext);
+  const micIndicator = host.parentElement.querySelector('#mic-indicator');
+  const voice = createMultiplayerVoice(room, micButton, micStatus, audioContext, micIndicator);
   let music = createMatchMusic({ ...musicTracks, audioContext });
   const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav`, audioContext });
   const punch = createCapturePunch({ url: `${audioPath}capture-punch.wav`, audioContext });
@@ -199,6 +200,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     staminaBar.value = localPlayer?.stamina ?? 1;
     staminaBar.hidden = !active || staminaBar.value >= 1;
     micButton.hidden = micStatus.hidden = !localPlayer;
+    if (micIndicator) micIndicator.hidden = !localPlayer;
     fullscreen.hidden = instructions.hidden = !localPlayer || caught;
     chat.hidden = messages.hidden = !localPlayer || !spectating;
     chat.inert = obscured;
@@ -241,7 +243,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     watchedId = next;
     room.send('voice:watch', { request: ++watchRequest, target: next ?? null });
     snapCamera(player);
-    music.setChasing(player?.chaseMusic === true);
+    music.setChasing(player?.chaseMusic === true, room.state.lms);
   }
 
   function unlockAudio() {
@@ -342,7 +344,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     }
 
     const listenedPlayer = caught ? players.get(watchedId) : local;
-    music.setChasing(listenedPlayer?.chaseMusic === true);
+    music.setChasing(listenedPlayer?.chaseMusic === true, state.lms);
 
     for (const [id, player] of players) {
       if (id === room.sessionId || player.caught) continue;

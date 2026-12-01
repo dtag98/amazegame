@@ -1,6 +1,6 @@
 import { MathUtils, PCFSoftShadowMap, PerspectiveCamera, Vector3, WebGLRenderer } from 'three';
 import { createExplorationSuit } from '../src/exploration-suit.js';
-import { availableWallClearance, fitSuitToWalls, suitFootprint } from '../src/maze-presentation.js';
+import { availableWallClearance, suitFootprint, wallSuitPosition } from '../src/maze-presentation.js';
 import { createSuitLocomotion } from '../src/suit-locomotion.js';
 import { dimensions } from './maze.js';
 import { createScene } from './scene.js';
@@ -67,40 +67,25 @@ export function setCaptureSuitPose(suit, maze, fittedRadius, { x, y, z, yaw, pit
 export function createMazeSuitLocomotion(suit, maze, fittedRadius, { mimic = false } = {}) {
   const locomotion = createSuitLocomotion(maze, { mimic });
   const radius = fittedRadius ? Math.max(fittedRadius, gaitSuitRadius) : undefined;
-  if (radius) suit.root.matrixAutoUpdate = false;
   let moving = false;
-  let scaleX = 1;
-  let scaleZ = 1;
   let previousX;
   let previousZ;
+  let visualPosition;
 
   return {
     setPose({ x, z, yaw, pitch = 0, stepMode }, motion) {
       const { dx = 0, dz = 0, elapsed = 0, reposition = false, stepBeat } = motion ?? {};
       if (radius && (x !== previousX || z !== previousZ)) {
-        ({ scaleX, scaleZ } = fitSuitToWalls(maze, x, z, radius));
+        visualPosition = wallSuitPosition(maze, x, z, radius);
         previousX = x;
         previousZ = z;
       }
-      const gait = locomotion.update({ x, z, yaw, scaleX, scaleZ, stepMode, elapsed, dx, dz, reposition, stepBeat });
+      const visual = visualPosition ?? { x, z };
+      const gait = locomotion.update({ ...visual, yaw, scaleX: 1, scaleZ: 1, stepMode, elapsed, dx, dz, reposition, stepBeat });
       if (gait || moving) suit.setGait(gait);
       moving = Boolean(gait);
-      suit.root.position.set(x, 0, z);
-      suit.root.scale.x = scaleX;
-      suit.root.scale.z = scaleZ;
+      suit.root.position.set(visual.x, 0, visual.z);
       suit.root.rotation.y = yaw;
-      if (radius) {
-        const cosine = Math.cos(yaw);
-        const sine = Math.sin(yaw);
-        // Compress across world walls after turning the suit, preserving space along the corridor.
-        suit.root.matrix.set(
-          scaleX * cosine, 0, scaleX * sine, x,
-          0, suit.root.scale.y, 0, 0,
-          -scaleZ * sine, 0, scaleZ * cosine, z,
-          0, 0, 0, 1,
-        );
-        suit.root.matrixWorldNeedsUpdate = true;
-      }
       suit.helmet.rotation.set(pitch, 0, 0);
     },
     reset() {
@@ -139,7 +124,7 @@ export function createMazeView(host, maze) {
   function resize() {
     const { clientWidth: width, clientHeight: height } = host;
     if (width === 0 || height === 0) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();

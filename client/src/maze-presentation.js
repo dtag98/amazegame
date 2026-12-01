@@ -54,6 +54,34 @@ export function availableWallClearance(maze, x, z, radius) {
   return available;
 }
 
+export function wallSuitPosition(maze, x, z, radius) {
+  const row = Math.round(2 * z / maze.spacing);
+  const column = Math.round(2 * x / maze.spacing);
+  let offsetX = 0;
+  let offsetZ = 0;
+  for (let r = Math.max(0, row - 2); r <= Math.min(row + 2, maze.rows.length - 1); r++) {
+    const vertical = maze.rows[r];
+    for (let c = Math.max(0, column - 2); c <= Math.min(column + 2, maze.columns.length - 1); c++) {
+      if (!maze.walls[r][c]) continue;
+      const horizontal = maze.columns[c];
+      const dx = x - Math.max(horizontal.min, Math.min(x, horizontal.max));
+      const dz = z - Math.max(vertical.min, Math.min(z, vertical.max));
+      const gap = Math.hypot(dx, dz);
+      if (gap <= 0 || gap >= radius) continue;
+      const push = (radius - gap) / gap;
+      const px = dx * push;
+      const pz = dz * push;
+      if (Math.abs(px) > Math.abs(offsetX)) offsetX = px;
+      if (Math.abs(pz) > Math.abs(offsetZ)) offsetZ = pz;
+    }
+  }
+  const length = Math.hypot(offsetX, offsetZ);
+  if (!length) return { x, z };
+  const scale = Math.min(1, 0.65 / length);
+  const position = { x: x + offsetX * scale, z: z + offsetZ * scale };
+  return maze.hasClearSegment({ x, z }, position) ? position : { x, z };
+}
+
 function* nearbyWallGaps(maze, x, z, radiusX, radiusZ) {
   const { rows, columns, walls } = maze;
   for (let row = 0; row < rows.length; row++) {

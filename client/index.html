@@ -65,6 +65,7 @@
         <div class="maze-controls">
           <button id="enter-maze" type="button">Enter Maze</button>
           <button id="maze-mic" type="button" aria-pressed="false" aria-describedby="maze-mic-status">Turn mic on</button>
+          <span id="mic-indicator" class="mic-indicator" data-signal="muted" hidden>Mic muted</span>
           <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="play">Fullscreen</button>
           <progress id="maze-stamina" max="1" value="1" aria-label="Sprint stamina" hidden></progress>
           <button id="leave-game" class="secondary" type="button">Leave Game</button>
@@ -83,6 +84,14 @@
         </form>
         <ul id="messages" hidden></ul>
       </section>
+      <footer class="game-credits" aria-labelledby="credits-title">
+        <h2 id="credits-title">Credits</h2>
+        <ul>
+          <li><strong>Sonata for the Fallen</strong><span>Composed by Leon Riskin. Originally from <cite>Five Nights at Freddy’s: Ultimate Custom Night</cite> (Scott Cawthon).</span></li>
+          <li><strong>Conveyer</strong><span>Composed by KIRILLVP.</span></li>
+        </ul>
+        <p>Non-profit student project</p>
+      </footer>
     </main>
     <script type="module" src="/src/main.js"></script>
   </body>

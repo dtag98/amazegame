@@ -3,7 +3,7 @@ import { createCeilingTexture, createFloorMaps, createWallTexture, wallTextureUV
 
 const flashlightSettings = Object.freeze({
   color: 0xfff4df,
-  intensity: 90,
+  intensity: 76,
   distance: 12,
   angle: Math.PI / 8,
   penumbra: 0.35,
@@ -93,7 +93,7 @@ export function createScene(maze, wallHeight, camera) {
   flashlight.position.set(0, eyeOffset, 0);
   flashlight.target.position.set(0, eyeOffset, -1);
   flashlight.castShadow = true;
-  flashlight.shadow.mapSize.set(1024, 1024);
+  flashlight.shadow.mapSize.set(512, 512);
   flashlight.shadow.camera.near = 0.1;
   flashlight.shadow.bias = -0.0001;
   flashlight.shadow.normalBias = 0.01;

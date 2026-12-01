@@ -535,7 +535,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => playerState(host).caught && playerState(guest, host).caught);
     assert.equal(hasChaseMusic(host), false);
     assert.equal(hasChaseMusic(guest, host), false);
-    assert.equal(hasChaseMusic(guest), false);
+    await until(() => hasChaseMusic(guest));
     assert.equal(playerState(guest, host).stepMode, stepModes.idle);
     assert.equal(playerState(guest).caught, false);
     assert.equal(guest.state.lms, true);

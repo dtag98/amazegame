@@ -30,6 +30,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
   const loaded = new Map();
   const loading = new AbortController();
   let desired = 'ambient';
+  let transition = fadeSeconds;
   let context;
   let current;
   let pending;
@@ -109,7 +110,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
   function fadeOut(playback) {
     playback.fading = true;
     const now = context.currentTime;
-    const end = now + fadeSeconds;
+    const end = now + transition;
     const gain = playback.gain.gain;
     const level = volume * Math.min(1, (now - playback.startTime) / fadeSeconds);
     gain.cancelScheduledValues(now);
@@ -155,10 +156,11 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
         if (context?.state !== 'running') warn(desired, error);
       }
     },
-    setChasing(chasing) {
+    setChasing(chasing, immediate = false) {
       const cue = chasing ? 'chase' : 'ambient';
       if (cue === desired) return;
       desired = cue;
+      transition = immediate && chasing ? 0.04 : fadeSeconds;
       update();
     },
     setPaused(value) {
