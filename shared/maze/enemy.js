@@ -822,6 +822,7 @@ export function createEnemy({
   return {
     position,
     get state() { return state; },
+    get chaseTarget() { return state === 'chasing' && !caught ? target ?? null : null; },
     get action() {
       if (state === 'cautious') return action?.name ?? null;
       return disguised() ? (override?.action ?? action?.name ?? previousAction) : null;
