@@ -107,18 +107,12 @@ test('recordings stop at three seconds and only the four most recent clips with 
 });
 
 test('playback waits for eligibility, rolls on a schedule, and stops on pause', async () => {
-  const draws = [0.5, 0.5, 0.9, 0.5, 0.2, 0.6];
+  const draws = [0.5, 0.5, 0.6, 0.9, 0.5];
   const { clips, record, update, played } = setup({ settings: voiceClipSettings, random: () => draws.shift() });
   record('first choice');
   const selected = record('second choice');
   update(100, false);
-  update(2.9);
-  await Promise.resolve();
-  assert.equal(played.length, 0);
-  update(0.2);
-  await Promise.resolve();
-  assert.equal(played.length, 0);
-  update(13.9);
+  update(1.4);
   await Promise.resolve();
   assert.equal(played.length, 0);
   update(0.2);
@@ -126,6 +120,9 @@ test('playback waits for eligibility, rolls on a schedule, and stops on pause', 
   assert.equal(played[0].blob, selected);
   clips.pause();
   assert.equal(played[0].playback.stopped, true);
+  update(6.5);
+  await Promise.resolve();
+  assert.equal(played.length, 1);
 });
 
 test('pause preserves completed clips, and clear prevents late data from restoring a clip', async () => {

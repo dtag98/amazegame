@@ -655,6 +655,17 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     voiceSpectator.onMessage('voice:watched', reply => { watchReply = reply; });
     voiceSpectator.send('voice:watch', { target: devGuest.sessionId, request: 1 });
     await until(() => watchReply?.target === devGuest.sessionId);
+    const deadBuddy = await track(player('dead_buddy').joinById(devHost.roomId));
+    await until(() => playerState(deadBuddy)?.caught);
+    const deadFrames = [];
+    const leakedFrames = [];
+    deadBuddy.onMessage('voice:dead', frame => deadFrames.push(readLiveFrame(frame)));
+    devGuest.onMessage('voice:dead', frame => leakedFrames.push(frame));
+    voiceSpectator.send('voice:mic', true);
+    voiceSpectator.sendBytes('voice:dead', new Uint8Array(liveFrameBytes));
+    await until(() => deadFrames.length === 1);
+    assert.equal(deadFrames[0].id, voiceSpectator.sessionId);
+    assert.deepEqual(leakedFrames, []);
     const live = [];
     const liveOutside = [];
     const liveEcho = [];

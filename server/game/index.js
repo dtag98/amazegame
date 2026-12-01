@@ -293,7 +293,7 @@ class GameRoom extends Room {
     this.state.finalView = undefined;
     this.state.round++;
     this.state.spawnRevision = (this.state.spawnRevision ?? 0) + 1;
-    for (const player of players) this.voice.clear(player.id);
+    this.voice.resetRound();
     this.state.phase = 'started';
     this.publishLobby();
     if (this.state.round === 1) this.setSimulationInterval(elapsedMs => this.simulate(elapsedMs), simulationInterval);

@@ -1,4 +1,5 @@
 import { createVoiceReceiver, labelLiveFrame, liveFrameBytes, sendVoiceClip, voiceRange } from '../../shared/maze/voice-wire.js';
+import { createVoiceReplay } from '../../shared/maze/voice-replay.js';
 
 const hearingCooldown = 1200;
 const clipCooldown = 2500;
@@ -8,7 +9,9 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 export function installMimicVoice(room) {
   const speakers = new Map();
   const watchers = new Map();
-  let nextPlay = 0;
+  const replaySchedule = createVoiceReplay(undefined, () => Math.random());
+  let lastUpdate;
+  let wasEligible = false;
   let lastPlayed;
   let nextManualReplay = 0;
 
@@ -41,9 +44,15 @@ export function installMimicVoice(room) {
     clearWatch(id);
     speakers.delete(id);
     if (!speakers.size) {
-      nextPlay = 0;
+      replaySchedule.reset();
       lastPlayed = undefined;
     }
+  }
+
+  function isSpectator(id) {
+    const phase = room.state?.phase;
+    return (phase === 'started' || phase === 'round-over') && room.state.players?.get(id)?.caught === true &&
+      !room.matchPlayers.has(id);
   }
 
   room.onMessage('voice:watch', (client, data) => {
@@ -58,7 +67,8 @@ export function installMimicVoice(room) {
   });
 
   room.onMessage('voice:mic', (client, enabled) => {
-    if (typeof enabled !== 'boolean' || !room.matchPlayers.has(client.sessionId)) return;
+    const playing = room.matchPlayers.has(client.sessionId);
+    if (typeof enabled !== 'boolean' || (!playing && !isSpectator(client.sessionId))) return;
     const speaker = speakers.get(client.sessionId);
     if (!speaker) {
       if (enabled) speakers.set(client.sessionId, {
@@ -70,19 +80,19 @@ export function installMimicVoice(room) {
     speaker.enabled = enabled;
     if (enabled) return;
     speaker.receiver.clear();
-    speaker.clips.length = 0;
+    if (playing) speaker.clips.length = 0;
     speaker.pending = false;
   });
   room.onMessage('voice:onset', client => {
     const speaker = speakers.get(client.sessionId);
     const now = performance.now();
-    if (!speaker?.enabled || now < speaker.nextSound) return;
+    if (!speaker?.enabled || !room.matchPlayers.has(client.sessionId) || now < speaker.nextSound) return;
     speaker.nextSound = now + hearingCooldown;
     speaker.pending = true;
   });
   room.onMessage('voice:clip', (client, data) => {
     const speaker = speakers.get(client.sessionId);
-    if (!speaker?.enabled) return;
+    if (!speaker?.enabled || !room.matchPlayers.has(client.sessionId)) return;
     const now = performance.now();
     const clip = speaker.receiver.receive(data, () => {
       if (!speaker.nextSound || now < speaker.nextClip || now >= speaker.nextSound + 5000) return false;
@@ -93,30 +103,48 @@ export function installMimicVoice(room) {
     speaker.clips.push({ id: Symbol(), bytes: clip, savedAt: now, expires: now + clipRetentionMs });
     if (speaker.clips.length > 4) speaker.clips.shift();
   });
-  room.onMessage('voice:live', (client, samples) => {
+  function relayLive(client, samples, spectator) {
     const speaker = speakers.get(client.sessionId);
     const player = room.matchPlayers.get(client.sessionId)?.player;
-    if (!speaker?.enabled || !player || !(samples instanceof Uint8Array) || samples.length !== liveFrameBytes) return;
+    if (!speaker?.enabled || !(spectator ? isSpectator(client.sessionId) : player) ||
+        !(samples instanceof Uint8Array) || samples.length !== liveFrameBytes) return;
     const now = performance.now();
     speaker.liveBudget = Math.min(6, speaker.liveBudget + (now - speaker.liveUpdated) * 0.027);
     speaker.liveUpdated = now;
     if (speaker.liveBudget < 1) return;
     speaker.liveBudget--;
-    const listeners = nearby(player, client.sessionId);
+    const listeners = spectator
+      ? room.clients.filter(listener => listener !== client && isSpectator(listener.sessionId))
+      : withSpectators(nearby(player, client.sessionId));
     if (!listeners.length) return;
     const frame = labelLiveFrame(client.sessionId, samples);
-    for (const listener of withSpectators(listeners)) {
-      if ((listener.ref?.bufferedAmount ?? 0) <= 4096) listener.sendBytes('voice:live', frame);
+    const type = spectator ? 'voice:dead' : 'voice:live';
+    for (const listener of listeners) {
+      if ((listener.ref?.bufferedAmount ?? 0) <= 4096) listener.sendBytes(type, frame);
     }
-  });
+  }
+  room.onMessage('voice:live', (client, samples) => relayLive(client, samples, false));
+  room.onMessage('voice:dead', (client, samples) => relayLive(client, samples, true));
 
   return {
     clear,
+    resetRound() {
+      watchers.clear();
+      replaySchedule.reset();
+      lastUpdate = lastPlayed = undefined;
+      wasEligible = false;
+      nextManualReplay = 0;
+      for (const speaker of speakers.values()) {
+        speaker.clips.length = 0;
+        speaker.receiver.clear();
+        speaker.pending = false;
+        speaker.nextSound = speaker.nextClip = 0;
+      }
+    },
     retire(id) {
       clearWatch(id);
       const speaker = speakers.get(id);
       if (!speaker) return;
-      speaker.enabled = false;
       speaker.pending = false;
       speaker.receiver.clear();
     },
@@ -144,6 +172,8 @@ export function installMimicVoice(room) {
       return nearest;
     },
     update(enemy, now) {
+      const elapsed = lastUpdate === undefined ? 0 : Math.max(0, now - lastUpdate) / 1000;
+      lastUpdate = now;
       const clips = [];
       for (const speaker of speakers.values()) {
         speaker.clips = speaker.clips.filter(clip => clip.expires > now);
@@ -151,16 +181,16 @@ export function installMimicVoice(room) {
       }
       const disguised = enemy.state === 'cautious' || enemy.state === 'trusted';
       if (!disguised || !clips.length) {
-        nextPlay = 0;
+        replaySchedule.reset();
+        wasEligible = false;
         lastPlayed = undefined;
         return;
       }
       const listeners = nearby(enemy.position);
-      if (!listeners.some(client => distance(enemy.position, room.matchPlayers.get(client.sessionId).player) <= 7)) return;
-      nextPlay ||= now + 2000 + Math.random() * 2000;
-      if (now < nextPlay) return;
-      nextPlay = now + 10000 + Math.random() * 8000;
-      if (Math.random() >= 0.5) return;
+      const eligible = listeners.some(client => distance(enemy.position, room.matchPlayers.get(client.sessionId).player) <= 7);
+      const play = replaySchedule.advance(wasEligible ? elapsed : 0, eligible);
+      wasEligible = eligible;
+      if (!play) return;
       const choices = clips.length > 1 ? clips.filter(clip => clip.id !== lastPlayed) : clips;
       const clip = choices[Math.floor(Math.random() * choices.length)];
       lastPlayed = clip.id;
