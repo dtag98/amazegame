@@ -145,15 +145,19 @@ export function createMaze(layout, config = dimensions) {
   };
 }
 
-export function movePlayer(maze, position, dx, dz, radius) {
+export function circlesOverlap(x, z, radius, other, otherRadius) {
+  return (x - other.x) ** 2 + (z - other.z) ** 2 < (radius + otherRadius) ** 2;
+}
+
+export function movePlayer(maze, position, dx, dz, radius, canOccupyBody) {
   const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / (radius / 2)));
   const stepX = dx / steps;
   const stepZ = dz / steps;
 
   for (let step = 0; step < steps; step++) {
     const x = position.x + stepX;
-    if (maze.canOccupy(x, position.z, radius)) position.x = x;
+    if (maze.canOccupy(x, position.z, radius) && (!canOccupyBody || canOccupyBody(x, position.z))) position.x = x;
     const z = position.z + stepZ;
-    if (maze.canOccupy(position.x, z, radius)) position.z = z;
+    if (maze.canOccupy(position.x, z, radius) && (!canOccupyBody || canOccupyBody(position.x, z))) position.z = z;
   }
 }

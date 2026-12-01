@@ -1,4 +1,4 @@
-import { createVoiceReceiver, sendVoiceClip } from '../../shared/maze/voice-wire.js';
+import { createVoiceReceiver, labelLiveFrame, liveFrameBytes, sendVoiceClip, voiceRange } from '../../shared/maze/voice-wire.js';
 
 const hearingCooldown = 1200;
 const clipCooldown = 2500;
@@ -9,6 +9,20 @@ export function installMimicVoice(room) {
   const speakers = new Map();
   let nextPlay = 0;
   let lastPlayed;
+  let nextManualReplay = 0;
+
+  function nearby(position, except) {
+    return room.clients.filter(client => {
+      const player = room.matchPlayers.get(client.sessionId)?.player;
+      return client.sessionId !== except && player && distance(position, player) <= voiceRange;
+    });
+  }
+
+  function broadcastClip(clip, listeners) {
+    sendVoiceClip(clip.bytes, chunk => {
+      for (const listener of listeners) listener.sendBytes('voice:play', chunk);
+    });
+  }
 
   function clear(id) {
     speakers.delete(id);
@@ -24,6 +38,7 @@ export function installMimicVoice(room) {
     if (!speaker) {
       if (enabled) speakers.set(client.sessionId, {
         enabled, receiver: createVoiceReceiver(), clips: [], pending: false, nextSound: 0, nextClip: 0,
+        liveBudget: 6, liveUpdated: performance.now(),
       });
       return;
     }
@@ -50,12 +65,40 @@ export function installMimicVoice(room) {
       return true;
     });
     if (!clip) return;
-    speaker.clips.push({ id: Symbol(), bytes: clip, expires: now + clipRetentionMs });
+    speaker.clips.push({ id: Symbol(), bytes: clip, savedAt: now, expires: now + clipRetentionMs });
     if (speaker.clips.length > 4) speaker.clips.shift();
+  });
+  room.onMessage('voice:live', (client, samples) => {
+    const speaker = speakers.get(client.sessionId);
+    const player = room.matchPlayers.get(client.sessionId)?.player;
+    if (!speaker?.enabled || !player || !(samples instanceof Uint8Array) || samples.length !== liveFrameBytes) return;
+    const now = performance.now();
+    speaker.liveBudget = Math.min(6, speaker.liveBudget + (now - speaker.liveUpdated) * 0.027);
+    speaker.liveUpdated = now;
+    if (speaker.liveBudget < 1) return;
+    speaker.liveBudget--;
+    const listeners = nearby(player, client.sessionId);
+    if (!listeners.length) return;
+    const frame = labelLiveFrame(client.sessionId, samples);
+    for (const listener of listeners) {
+      if ((listener.ref?.bufferedAmount ?? 0) <= 4096) listener.sendBytes('voice:live', frame);
+    }
   });
 
   return {
     clear,
+    replay(enemy, now = performance.now()) {
+      if (now < nextManualReplay) return;
+      let latest;
+      for (const speaker of speakers.values()) {
+        const clip = speaker.clips.at(-1);
+        if (clip && clip.expires > now && (!latest || clip.savedAt > latest.savedAt)) latest = clip;
+      }
+      nextManualReplay = now + 1000;
+      if (!latest) return 'No saved voice clip yet. Speak with your mic on first.';
+      broadcastClip(latest, nearby(enemy.position));
+      return 'Forced a mimic replay for players within range.';
+    },
     heard(enemy) {
       let nearest = null;
       for (const [id, speaker] of speakers) {
@@ -79,10 +122,7 @@ export function installMimicVoice(room) {
         lastPlayed = undefined;
         return;
       }
-      const listeners = room.clients.filter(client => {
-        const player = room.matchPlayers.get(client.sessionId)?.player;
-        return player && distance(enemy.position, player) <= 11;
-      });
+      const listeners = nearby(enemy.position);
       if (!listeners.some(client => distance(enemy.position, room.matchPlayers.get(client.sessionId).player) <= 7)) return;
       nextPlay ||= now + 2000 + Math.random() * 2000;
       if (now < nextPlay) return;
@@ -91,9 +131,7 @@ export function installMimicVoice(room) {
       const choices = clips.length > 1 ? clips.filter(clip => clip.id !== lastPlayed) : clips;
       const clip = choices[Math.floor(Math.random() * choices.length)];
       lastPlayed = clip.id;
-      sendVoiceClip(clip.bytes, chunk => {
-        for (const listener of listeners) listener.sendBytes('voice:play', chunk);
-      });
+      broadcastClip(clip, listeners);
     },
   };
 }

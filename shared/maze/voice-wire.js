@@ -1,6 +1,27 @@
 export const voiceSampleRate = 12000;
 export const voiceClipBytes = voiceSampleRate * 3;
 export const voiceChunkBytes = 4000;
+export const liveFrameSeconds = 0.04;
+export const liveFrameBytes = voiceSampleRate * liveFrameSeconds;
+export const voiceRange = 11;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export function labelLiveFrame(id, samples) {
+  const name = encoder.encode(id);
+  const frame = new Uint8Array(1 + name.length + samples.length);
+  frame[0] = name.length;
+  frame.set(name, 1);
+  frame.set(samples, 1 + name.length);
+  return frame;
+}
+
+export function readLiveFrame(frame) {
+  if (!(frame instanceof Uint8Array) || !frame[0] || frame.length !== 1 + frame[0] + liveFrameBytes) return;
+  const offset = 1 + frame[0];
+  return { id: decoder.decode(frame.subarray(1, offset)), samples: frame.subarray(offset) };
+}
 
 export function sendVoiceClip(bytes, send) {
   for (let offset = 0; offset < bytes.length; offset += voiceChunkBytes) {

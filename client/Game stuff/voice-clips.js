@@ -46,7 +46,7 @@ function setListenerDirection(listener, yaw, pitch) {
   }
 }
 
-function createSpatialOutput(context) {
+export function createSpatialOutput(context) {
   const filter = context.createBiquadFilter();
   filter.type = 'lowpass';
   const wall = context.createGain();

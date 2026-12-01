@@ -101,7 +101,7 @@ function chooseGroupSpawn(navigation, maze, players, settings, random) {
   return candidates[Math.floor(random() * candidates.length)];
 }
 
-function followRoute(maze, position, route, budget, radius, canStep) {
+function followRoute(maze, position, route, budget, radius, canStep, canOccupyBody) {
   let moved = 0;
   while (route.length > 0) {
     const { point } = route[0];
@@ -130,7 +130,7 @@ function followRoute(maze, position, route, budget, radius, canStep) {
     }
     const end = endpoint(step);
     if (step <= waypointTolerance) return { moved, blocked: true };
-    movePlayer(maze, position, end.x - before.x, end.z - before.z, radius);
+    movePlayer(maze, position, end.x - before.x, end.z - before.z, radius, canOccupyBody);
     if (canStep && !canStep(before, position)) {
       Object.assign(position, before);
       return { moved, blocked: true };
@@ -151,7 +151,7 @@ export const enemyStates = Object.freeze(['approaching', 'cautious', 'trusted', 
 const cautiousActions = ['a-d-spam', 'w-s-spam', 'backing-away'];
 
 export function createEnemy({
-  layout, maze, player, players, onCapture, settings = enemySettings,
+  layout, maze, player, players, onCapture, canOccupyBody, settings = enemySettings,
   random = Math.random, gazeRandom = Math.random, trackingRandom = Math.random,
 }) {
   const navigation = createNavigation(layout, maze);
@@ -384,7 +384,7 @@ export function createEnemy({
   function move(routeToFollow, budget, elapsed, separate, faceMovement = true) {
     const before = { ...position };
     const canStep = separate ? (from, to) => keepsSeparation(from, to, target, settings.separation) : undefined;
-    const result = followRoute(maze, position, routeToFollow, budget, settings.radius, canStep);
+    const result = followRoute(maze, position, routeToFollow, budget, settings.radius, canStep, canOccupyBody);
     speed = elapsed > 0 ? result.moved / elapsed : 0;
     blocked = result.blocked && result.moved <= waypointTolerance;
     if (result.moved > waypointTolerance) moveHeading = Math.atan2(position.x - before.x, position.z - before.z);

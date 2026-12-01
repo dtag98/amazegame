@@ -15,6 +15,10 @@ export function attachMatchTools({ room, host, maze, voice, getPlayer, isPlaying
     reset: () => send('reset'),
     voice: { count: () => voice.count, playLatest: voice.playLatest },
   }, host);
+  const hint = document.createElement('p');
+  hint.className = 'dev-replay-hint';
+  hint.textContent = 'B to replay a saved clip';
+  host.querySelector('.developer-minimap').prepend(hint);
   let lastPlaying;
   function update() {
     const playing = isPlaying();

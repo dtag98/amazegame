@@ -35,6 +35,11 @@ export function installLobbyTools(room) {
       case 'freeze':
         enemy.setFrozen(!enemy.frozen);
         break;
+      case 'replay': {
+        const status = room.voice.replay(enemy);
+        if (status) client.send('dev:replay-status', status);
+        break;
+      }
       case 'reset':
         if (room.placePlayers([...room.matchPlayers.values()].map(({ player }) => player), client)) {
           room.state.spawnRevision = (room.state.spawnRevision ?? 0) + 1;

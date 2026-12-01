@@ -40,6 +40,7 @@ const gameSession = createGameSession({
       sendInput: gameSession.sendInput,
       onCaught: () => lobbyFlow.leaveMatch(room, 'You were caught.'),
       onLockError: () => { gameControlStatus.textContent = pointerLockError; },
+      onReplayStatus: message => { gameControlStatus.textContent = message; },
       onLockAcquired: () => {
         if (gameControlStatus.textContent === pointerLockError) gameControlStatus.textContent = '';
       },
