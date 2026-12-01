@@ -1,0 +1,13 @@
+@import "../../Game stuff/minimap.css";
+
+#play:has(> .developer-minimap) {
+  position: relative;
+}
+
+#play > .developer-minimap {
+  position: absolute;
+  top: 4rem;
+  right: 0.75rem;
+  z-index: 2;
+  max-height: min(65vh, 36rem);
+}

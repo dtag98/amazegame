@@ -728,14 +728,17 @@ export function createEnemy({
       distanceBetween(player, navigation.center(end));
   }
 
-  function hearVoice(point) {
+  function canHear(point) {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return false;
     const { clearRange, aroundCornerRange } = settings.hearing;
     const distance = distanceBetween(position, point);
     if (distance > Math.max(clearRange, aroundCornerRange)) return false;
-    const audible = maze.hasClearSegment(position, point) ? distance <= clearRange :
+    return maze.hasClearSegment(position, point) ? distance <= clearRange :
       distance <= aroundCornerRange && mazeDistanceTo(point) <= aroundCornerRange;
-    if (!audible) return false;
+  }
+
+  function hearVoice(point) {
+    if (!canHear(point)) return false;
     lastHeard = { x: point.x, z: point.z };
     return true;
   }
@@ -828,6 +831,7 @@ export function createEnemy({
     get lookPitch() { return pitch + gaze.pitch; },
     get headYaw() { return gaze.yaw + headYaw; },
     get frozen() { return frozen; },
+    canHear,
     get caught() { return caught; },
     forceState(next) {
       if (!enemyStates.includes(next)) return;

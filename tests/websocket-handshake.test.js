@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { layout } from '../shared/maze/layout.js';
 import { createMaze, dimensions } from '../shared/maze/maze.js';
+import { createVoiceReceiver, sendVoiceClip } from '../shared/maze/voice-wire.js';
 
 const gameDirectory = new URL('../server/game/', import.meta.url);
 const requireGame = createRequire(new URL('package.json', gameDirectory));
@@ -74,7 +75,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
   await writeFile(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }));
 
   const origin = 'http://localhost:8080';
-  const env = { ...process.env, PORT: '0', RENDER_EXTERNAL_URL: `${origin}/`, JWT_PUBLIC_KEY: publicKeyPath };
+  const env = { ...process.env, PORT: '0', RENDER_EXTERNAL_URL: `${origin}/`, JWT_PUBLIC_KEY: publicKeyPath, DEV_ACCOUNT_IDS: 'developer' };
   delete env.JWT_SECRET;
   delete env.PUBLIC_ORIGIN;
   const launcher = join(keyDirectory, 'start.mjs');
@@ -84,8 +85,24 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     import { gameServerReady, httpServer } from ${JSON.stringify(new URL('index.js', gameDirectory).href)};
     import { matchMaker } from ${JSON.stringify(coreModule.href)};
     await gameServerReady;
-    process.on('message', ({ roomId, sessionId, capture, failPlacement }) => {
+    process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice }) => {
       const room = matchMaker.getLocalRoomById(roomId);
+      if (playVoice) {
+        const host = room.state.players.get(sessionId);
+        Object.assign(room.enemy.position, { x: host.x, z: host.z });
+        for (const { player } of room.matchPlayers.values()) Object.assign(player, { x: host.x, z: host.z });
+        const random = Math.random;
+        const now = performance.now();
+        try {
+          Math.random = () => 0;
+          const mimic = { position: room.enemy.position, state: 'trusted' };
+          room.voice.update(mimic, now);
+          room.voice.update(mimic, now + 4000);
+        } finally {
+          Math.random = random;
+        }
+        return;
+      }
       if (failPlacement) {
         const startMatch = room.startMatch;
         room.startMatch = function (client) {
@@ -455,5 +472,64 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     const fullSpawns = [...full.state.players.values()];
     assert.equal(new Set(fullSpawns.map(spawnKey)).size, 16);
     assert.ok(fullSpawns.every(({ x, z }) => maze.canOccupy(x, z, radius)));
+
+    const devDirectory = await track(player('developer').joinOrCreate('lobby-directory'));
+    devDirectory.onMessage('lobbies', () => {});
+    const capability = room => new Promise(resolve => {
+      room.onMessage('dev:capabilities', resolve);
+      room.send('dev:capabilities');
+    });
+    assert.equal(await capability(devDirectory), true);
+    assert.equal(await capability(spectator), false);
+    await assert.rejects(player('regular').create('game', { dev: true }), /Developer account required/);
+
+    const devHost = await track(player('developer').create('game', { dev: true }));
+    await until(() => lobbies.some(lobby => lobby.id === devHost.roomId && lobby.dev));
+    const devGuest = await track(player('regular').joinById(devHost.roomId));
+    let diagnostics;
+    let guestSawDiagnostics = false;
+    devHost.onMessage('dev:snapshot', data => { diagnostics = data; });
+    devGuest.onMessage('dev:snapshot', () => { guestSawDiagnostics = true; });
+    devHost.send('lobby:start');
+    await until(() => devGuest.state.phase === 'started');
+    devHost.send('dev:subscribe');
+    devGuest.send('dev:subscribe');
+    await until(() => diagnostics);
+    devGuest.send('dev:command', { command: 'freeze' });
+    devGuest.send('dev:command', { command: 'reset' });
+    await delay(150);
+    assert.equal(diagnostics.stats.frozen, false);
+    assert.equal(devHost.state.spawnRevision, undefined);
+    assert.equal(guestSawDiagnostics, false);
+    devHost.send('dev:command', { command: 'freeze' });
+    await until(() => diagnostics.stats.frozen);
+    devHost.send('dev:command', { command: 'reset' });
+    await until(() => devHost.state.spawnRevision === 1 && devGuest.state.spawnRevision === 1);
+    assert.equal(devGuest.state.players.size, 2);
+
+    const watchVoice = room => {
+      const receiver = createVoiceReceiver();
+      const clips = [];
+      room.onMessage('voice:play', chunk => {
+        const clip = receiver.receive(chunk);
+        if (clip) clips.push(clip);
+      });
+      return clips;
+    };
+    const hostClips = watchVoice(devHost);
+    const guestClips = watchVoice(devGuest);
+    const outsideClips = watchVoice(refreshed);
+    const audio = new Uint8Array(9000).fill(145);
+    devHost.send('voice:mic', true);
+    devHost.send('voice:onset');
+    sendVoiceClip(audio, chunk => devHost.sendBytes('voice:clip', chunk));
+    // The command reply is sent after the preceding voice frames have been handled.
+    devHost.send('dev:command', { command: 'freeze' });
+    await until(() => diagnostics.stats.frozen);
+    server.send({ roomId: devHost.roomId, sessionId: devHost.sessionId, playVoice: true });
+    await until(() => hostClips.length === 1 && guestClips.length === 1);
+    assert.deepEqual(hostClips[0], audio);
+    assert.deepEqual(guestClips[0], audio);
+    assert.deepEqual(outsideClips, []);
   });
 });

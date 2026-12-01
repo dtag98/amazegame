@@ -9,7 +9,9 @@ A small, modular multiplayer browser game starter. The browser client uses Vite,
 3. Run `docker compose up --build` from this directory.
 4. Open `http://localhost:8080`. Sign in, select **Connect to Game**, then join or create a lobby. The host starts the game for everyone in that lobby. Nginx routes `/api/` to authentication and `/colyseus/` WebSocket traffic to the game server. The Vite build is served by the game server. Set `PUBLIC_ORIGIN` to the exact browser origin including the port.
 
-Lobbies live in the game server's memory and disappear when empty. The current multiplayer game supports shared movement and chat. A player interaction beyond movement that needs low latency is still outstanding for Objective 3.
+Lobbies live in the game server's memory and disappear when empty. Multiplayer supports shared movement, text chat, and a shared mimic. Press **V** or use the mic button to turn listening on or off. While on, speaking can draw the mimic's attention and produce short clips that it may replay to nearby players. The game holds clips temporarily in match memory and removes your clips when you turn off your mic or leave.
+
+Set `DEV_ACCOUNT_IDS` on the game service to a comma-separated list of account IDs from the `accounts` table. Those accounts can create lobbies labeled **Dev**. Anyone can join a dev lobby, and its authorized host can open the minimap and use the mimic controls. Leave the list empty to disable dev lobby creation.
 
 The first authentication service startup generates an RSA key pair in the Compose `jwt-keys` volume. The game server waits for the auth health check and verifies tokens using only the public key. HSTS is disabled for local HTTP and enabled when `COOKIE_SECURE=true`.
 
