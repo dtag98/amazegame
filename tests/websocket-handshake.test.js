@@ -95,9 +95,10 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     import { gameServerReady, httpServer } from ${JSON.stringify(new URL('index.js', gameDirectory).href)};
     import { matchMaker } from ${JSON.stringify(coreModule.href)};
     import { sprintSettings } from ${JSON.stringify(new URL('../shared/maze/sprint.js', import.meta.url).href)};
+    import { createRoundProgression } from ${JSON.stringify(new URL('../shared/maze/round-progression.js', import.meta.url).href)};
     await gameServerReady;
     process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice, movementScene, chaseFrom,
-      mimicState = 'chasing', finishRound }) => {
+      mimicState = 'chasing', finishRound, bypassGrace, safeSurvivor }) => {
       const room = matchMaker.getLocalRoomById(roomId);
       if (finishRound) {
         for (const { player } of room.matchPlayers.values()) room.markCaught(player);
@@ -148,6 +149,11 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
         return;
       }
       if (capture) {
+        if (safeSurvivor) Object.assign(room.state.players.get(safeSurvivor.id), safeSurvivor.position);
+        if (bypassGrace) {
+          room.progression = createRoundProgression(room.matchPlayers.size, performance.now(), 0);
+          room.updateProgression(performance.now());
+        }
         room.enemy.automatic();
         return;
       }
@@ -520,12 +526,21 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     sendInput(host, { yaw: 0.8, pitch: 0.3 });
     await until(() => Math.abs(playerState(guest, host).pitch - 0.3) < 1e-6);
     server.send({ roomId: host.roomId, capture: true });
+    await delay(150);
+    assert.equal(playerState(host).caught, false);
+    const safePosition = layout.flatMap((line, row) => [...line].flatMap((cell, column) =>
+      cell === '.' ? [maze.cellCenter(row, column)] : [])).find(position => distanceFrom(position, playerState(host)) > 18);
+    server.send({ roomId: host.roomId, capture: true, bypassGrace: true,
+      safeSurvivor: { id: guest.sessionId, position: safePosition } });
     await until(() => playerState(host).caught && playerState(guest, host).caught);
     assert.equal(hasChaseMusic(host), false);
     assert.equal(hasChaseMusic(guest, host), false);
     assert.equal(hasChaseMusic(guest), false);
     assert.equal(playerState(guest, host).stepMode, stepModes.idle);
     assert.equal(playerState(guest).caught, false);
+    assert.equal(guest.state.lms, true);
+    assert.equal(guest.state.winnerName, 'guest');
+    assert.equal(guest.state.stepRange, 4);
     assert.equal(playerState(other).caught, false);
     assert.equal(other.state.phase, 'started');
     assert.deepEqual(positionOf(playerState(other)), otherSpawn);
@@ -747,6 +762,9 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     for (let attempt = 0; attempt < 60 && late.state.round < 2; attempt++) await delay(200);
     assert.equal(late.state.round, 2);
     assert.equal(late.state.phase, 'started');
+    assert.equal(late.state.lms, false);
+    assert.equal(late.state.winnerName, '');
+    assert.equal(late.state.stepRange, 1);
     assert.equal(playerState(late).caught, false);
     assert.equal(playerState(betweenRounds).caught, false);
 
@@ -763,7 +781,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await until(() => manualGuest.state.phase === 'started');
     server.send({ roomId: manual.roomId, sessionId: manualGuest.sessionId });
     await until(() => hasChaseMusic(manualGuest));
-    server.send({ roomId: manual.roomId, capture: true });
+    server.send({ roomId: manual.roomId, capture: true, bypassGrace: true });
     await until(() => playerState(manualGuest).caught);
     assert.equal(playerState(manualGuest).capture.round, 1);
     server.send({ roomId: manual.roomId, finishRound: true });

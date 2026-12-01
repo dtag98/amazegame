@@ -191,6 +191,13 @@ export function createMinimap(maze, settings = debugSettings, commands, parent) 
       stats.textContent = [
         `Speed ${measure(snapshot.speed, 'm/s')}`,
         `Hunt step ${snapshot.huntStep} / impatience ${snapshot.impatience}`,
+        ...(snapshot.progression ? [
+          `Grace ${measure(snapshot.progression.grace, 's')} / Bloodlust ${measure(snapshot.progression.bloodlust, 's')} (tier ${snapshot.progression.tier})`,
+          `Target ${snapshot.progression.target ?? '—'} / ${snapshot.progression.strategy}`,
+          `Catch-up ${measure(snapshot.progression.catchUp, 'm/s')} / ${snapshot.progression.bonusKind} bonus ${measure(snapshot.progression.bonus, 'm/s')}`,
+          `Movement ×${snapshot.progression.multiplier} / Footsteps ×${snapshot.progression.stepRange} range ×${snapshot.progression.stepGain} gain`,
+          `LMS ${measure(snapshot.progression.lms, 's')}`,
+        ] : []),
         `Move ${heading(snapshot.moveHeading)} / look ${heading(snapshot.lookHeading)}`,
         `Distance ${measure(snapshot.straightDistance, 'm')} direct / ${measure(snapshot.mazeDistance, 'm')} maze`,
         `Line of sight ${snapshot.lineOfSight ? 'yes' : 'no'}`,

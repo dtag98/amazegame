@@ -87,6 +87,19 @@ function pose(x, z = 0) {
   return { player: { x: 0, z: 0 }, enemy: { x, z }, yaw: 0, pitch: 0, occluded: false };
 }
 
+test('extended mimic footsteps play across corridors while ordinary footsteps keep their cutoff', async t => {
+  const { footsteps, sources, panners } = audioEnvironment(t);
+  await footsteps.unlock();
+  const distant = { ...pose(20), occluded: true };
+  footsteps.update('ordinary', 0, stepModes.walk, { pose: distant, speed: 3.5 });
+  assert.equal(sources.length, 0);
+  footsteps.update('mimic', 0, stepModes.fast, { pose: { ...distant, range: 44 },
+    mimic: true, speed: 15.6, peakGain: 1.5 });
+  assert.equal(sources.length, 1);
+  assert.equal(panners[0].maxDistance, 44);
+  assert.ok(sources[0].connections[0].gain.events.some(([type, value]) => type === 'ramp' && value === 1.5));
+});
+
 test('the rendered support boot lands on the audio beat through starts, stops and sprint exhaustion', async t => {
   const environment = audioEnvironment(t);
   const { footsteps, sources } = environment;

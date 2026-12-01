@@ -83,10 +83,11 @@ export function createSpatialOutput(context) {
 
   return {
     input: filter,
-    move({ player, enemy, yaw, pitch, occluded }, smooth) {
+    move({ player, enemy, yaw, pitch, occluded, range = voiceClipSettings.spatialRange }, smooth) {
       setPosition(context.listener, player.x, player.z);
       setListenerDirection(context.listener, yaw, pitch);
       setPosition(panner, enemy.x, enemy.z);
+      panner.maxDistance = range;
 
       const dx = enemy.x - player.x;
       const dz = enemy.z - player.z;

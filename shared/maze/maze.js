@@ -149,7 +149,7 @@ export function circlesOverlap(x, z, radius, other, otherRadius) {
   return (x - other.x) ** 2 + (z - other.z) ** 2 < (radius + otherRadius) ** 2;
 }
 
-export function movePlayer(maze, position, dx, dz, radius, canOccupyBody) {
+export function movePlayer(maze, position, dx, dz, radius, canOccupyBody, stop) {
   const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / (radius / 2)));
   const stepX = dx / steps;
   const stepZ = dz / steps;
@@ -157,7 +157,9 @@ export function movePlayer(maze, position, dx, dz, radius, canOccupyBody) {
   for (let step = 0; step < steps; step++) {
     const x = position.x + stepX;
     if (maze.canOccupy(x, position.z, radius) && (!canOccupyBody || canOccupyBody(x, position.z))) position.x = x;
+    if (stop?.()) return;
     const z = position.z + stepZ;
     if (maze.canOccupy(position.x, z, radius) && (!canOccupyBody || canOccupyBody(position.x, z))) position.z = z;
+    if (stop?.()) return;
   }
 }

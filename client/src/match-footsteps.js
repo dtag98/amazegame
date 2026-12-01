@@ -1,5 +1,5 @@
 import { createSpatialOutput, voiceClipSettings } from '../Game stuff/voice-clips.js';
-import { footstepCadence } from '../../shared/maze/movement-audio.js';
+import { footstepCadence, footstepGain } from '../../shared/maze/movement-audio.js';
 
 // Leave about 7 ms before each strike for the 6 ms attack.
 const impactOffsets = [1.677, 2.477, 4.198, 5.906, 7.665, 10.529, 13.453];
@@ -58,7 +58,7 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContex
     impact.gain.disconnect();
   }
 
-  function playImpact(actor, pose) {
+  function playImpact(actor, pose, level) {
     if (pose && !actor.spatial) {
       actor.spatial = createSpatialOutput(context);
       actor.spatial.move(pose, false);
@@ -75,8 +75,8 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContex
     const start = context.currentTime;
     const end = start + impactDuration;
     gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(1, start + attack);
-    gain.gain.setValueAtTime(1, end - release);
+    gain.gain.linearRampToValueAtTime(level, start + attack);
+    gain.gain.setValueAtTime(level, end - release);
     gain.gain.linearRampToValueAtTime(0, end);
 
     const impact = { source, gain, start, releaseAt: end - release };
@@ -104,11 +104,11 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContex
     }
   }
 
-  function update(actorId, elapsed, mode, { pose, mimic = false } = {}) {
+  function update(actorId, elapsed, mode, { pose, mimic = false, speed, peakGain = 1 } = {}) {
     if (!buffer || context.state !== 'running') return;
     let actor = actors.get(actorId);
     if (pose) actor?.spatial?.move(pose, true);
-    const cadence = footstepCadence(mode, mimic);
+    const cadence = footstepCadence(mode, mimic, speed);
     if (!cadence) {
       if (actor?.phase !== undefined) {
         actor.phase = undefined;
@@ -126,8 +126,9 @@ export function createMatchFootsteps({ url = '/audio/footsteps.wav', audioContex
     const strike = phase >= 1;
     if (strike) {
       actor.beatIndex++;
-      if (!pose || Math.hypot(pose.enemy.x - pose.player.x, pose.enemy.z - pose.player.z) < voiceClipSettings.spatialRange) {
-        playImpact(actor, pose);
+      const distance = pose ? Math.hypot(pose.enemy.x - pose.player.x, pose.enemy.z - pose.player.z) : 0;
+      if (!pose || distance < (pose.range ?? voiceClipSettings.spatialRange)) {
+        playImpact(actor, pose, footstepGain(distance, peakGain, pose?.range));
       }
     }
     return { index: actor.beatIndex, phase: actor.phase, strike };
