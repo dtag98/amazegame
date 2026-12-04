@@ -3,7 +3,6 @@ import { createVoiceClips, createVoicePlayback, voiceClipSettings } from '../Gam
 import { createVoiceReceiver, liveFrameSeconds, sendVoiceClip, voiceClipBytes, voiceSampleRate } from '../../shared/maze/voice-wire.js';
 import { createLivePlayback, startLiveCapture } from './live-voice.js';
 
-const micNotice = 'Nearby players can hear you live, and the mimic may replay your voice.';
 const spectatorNotice = 'Only spectators can hear you live.';
 
 export function createMultiplayerVoice(room, button, status, audioContext, indicator) {
@@ -26,7 +25,7 @@ export function createMultiplayerVoice(room, button, status, audioContext, indic
   let sendSpeechUntil = 0;
   const livePlayback = createLivePlayback(room, () => context);
   const spectatorPlayback = createLivePlayback(room, () => context, true);
-  const notice = () => spectator ? spectatorNotice : micNotice;
+  const notice = () => spectator ? spectatorNotice : '';
 
   function showSignal(signal) {
     if (!indicator || indicator.dataset.signal === signal) return;
@@ -183,7 +182,7 @@ export function createMultiplayerVoice(room, button, status, audioContext, indic
   button.textContent = 'Turn mic on';
   button.disabled = false;
   button.setAttribute('aria-pressed', 'false');
-  status.textContent = micNotice;
+  status.textContent = '';
 
   function setPlaybackPose(nextPose, listenerPose, lookupSpeaker) {
     if (capturePaused) return;

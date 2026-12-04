@@ -5,6 +5,7 @@ import {
 import { createCaptureTorso, createExplorationSuit, createExplorationSuitFist } from '../src/exploration-suit.js';
 import { availableWallClearance, suitFootprint, wallSuitPosition } from '../src/maze-presentation.js';
 import { createSuitLocomotion } from '../src/suit-locomotion.js';
+import { createShotgunView } from '../src/shotgun-view.js';
 import { dimensions } from './maze.js';
 import { createScene } from './scene.js';
 
@@ -319,6 +320,7 @@ export function createMazeView(host, maze) {
   const projectedPoint = new Vector3();
   const lightAim = new Vector3();
   let fittedSuitRadius;
+  let shotgunView;
   let disposed = false;
   host.append(canvas);
 
@@ -329,6 +331,7 @@ export function createMazeView(host, maze) {
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    shotgunView?.resize(camera.aspect);
   }
 
   const observer = new ResizeObserver(resize);
@@ -421,7 +424,7 @@ export function createMazeView(host, maze) {
       renderer.setAnimationLoop(callback);
     },
 
-    render({ x, z, yaw, pitch, roll = 0, visor, focus, framing = 0, zoomOut = 0, strike }) {
+    render({ x, z, yaw, pitch, roll = 0, visor, focus, framing = 0, zoomOut = 0, strike, showShotgun = false }) {
       if (!contextAvailable()) return false;
       camera.position.set(x, dimensions.eyeHeight, z);
       camera.rotation.set(pitch, yaw, roll);
@@ -445,6 +448,13 @@ export function createMazeView(host, maze) {
         aimCaptureLight();
       }
       renderer.render(scene, camera);
+      if (showShotgun) {
+        if (!shotgunView) {
+          shotgunView = createShotgunView(viewFov);
+          shotgunView.resize(camera.aspect);
+        }
+        shotgunView.render(renderer);
+      }
       return contextAvailable();
     },
 
@@ -455,6 +465,11 @@ export function createMazeView(host, maze) {
       observer.disconnect();
       window.removeEventListener('resize', resize);
       for (const suit of suits) suit.dispose();
+      if (shotgunView) {
+        disposeScene(shotgunView.scene);
+        shotgunView.scene.clear();
+        shotgunView = undefined;
+      }
       disposeScene(scene);
       scene.clear();
       renderer.dispose();

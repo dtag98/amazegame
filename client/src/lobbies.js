@@ -1,6 +1,10 @@
 const consentedClose = 4000;
 const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
 
+function lobbyLabel(lobby) {
+  return lobby.shotgun ? '[Shotgun] ' : lobby.dev ? '[Dev] ' : '';
+}
+
 export function createLobbyFlow({ client, status, onAccount, onStart, onStartGesture, onGameClosed, onWaitingChat, onAudioGesture, timing = {} }) {
   const {
     leaveTimeoutMs = 1500,
@@ -16,6 +20,8 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
   const list = find('lobby-list');
   const create = find('create-lobby');
   const createDev = find('create-dev-lobby');
+  const createShotgun = find('create-shotgun-lobby');
+  const createButtons = [create, createDev, createShotgun].filter(Boolean);
   const waiting = find('waiting-lobby');
   const waitingTitle = find('waiting-title');
   const start = find('start-lobby');
@@ -46,10 +52,13 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
 
   function refresh() { directory?.send('lobbies:request'); }
 
+  function setCreationDisabled(disabled) {
+    for (const button of createButtons) button.disabled = disabled;
+  }
+
   function showBrowser() {
     waiting.hidden = true;
-    create.disabled = busy;
-    if (createDev) createDev.disabled = busy;
+    setCreationDisabled(busy);
     browser.hidden = false;
     title.focus();
     refresh();
@@ -84,7 +93,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
       }
       const full = lobby.count >= lobby.capacity;
       const phase = lobby.phase === 'started' ? ' · In Progress' : lobby.phase === 'round-over' ? ' · Round Over' : '';
-      setText(row.name, `${lobby.dev ? '[Dev] ' : ''}${lobby.name}${phase}`);
+      setText(row.name, `${lobbyLabel(lobby)}${lobby.name}${phase}`);
       setText(row.host, `Host: ${lobby.host}`);
       setText(row.occupancy, `${lobby.count}/${lobby.capacity}`);
       const action = full ? 'Full' : phase ? 'Spectate' : 'Join';
@@ -98,7 +107,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
   }
 
   function renderRoom(active, state) {
-    if (room !== active || leaving || !state?.players?.has(active.sessionId)) return;
+    if (room !== active || leaving || state?.phase === 'closed' || !state?.players?.has(active.sessionId)) return;
     if (state.phase === 'started' || state.phase === 'round-over') {
       if (started) return;
       started = true;
@@ -112,7 +121,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
     const opening = waiting.hidden;
     browser.hidden = true;
     waiting.hidden = false;
-    setText(waitingTitle, state.dev ? `[Dev] ${state.lobbyName}` : state.lobbyName);
+    setText(waitingTitle, `${lobbyLabel(state)}${state.lobbyName}`);
     setText(find('waiting-count'), `${state.players.size}/${state.capacity}`);
     const isHost = state.hostId === active.sessionId;
     if (restartMode) {
@@ -147,8 +156,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
     if (busy || room || leaving || !directory) return;
     returnedMessage = undefined;
     busy = true;
-    create.disabled = true;
-    if (createDev) createDev.disabled = true;
+    setCreationDisabled(true);
     const version = epoch;
     status.textContent = '';
     try {
@@ -181,8 +189,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
     } finally {
       if (version === epoch) {
         busy = false;
-        create.disabled = !directory || Boolean(room || leaving);
-        if (createDev) createDev.disabled = create.disabled;
+        setCreationDisabled(!directory || Boolean(room || leaving));
       }
     }
   }
@@ -196,8 +203,8 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
   function beginExit(active, message = defaultLeaveMessage) {
     cancelPendingStart();
     leaving = { room: active, message, controller: new AbortController(), verifyMembership: false };
-    create.disabled = leave.disabled = true;
-    if (createDev) createDev.disabled = true;
+    leave.disabled = true;
+    setCreationDisabled(true);
     browser.hidden = waiting.hidden = true;
     status.textContent = message;
     return leaving;
@@ -273,12 +280,13 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
     }
 
     directory = joined;
-    if (createDev) {
-      createDev.hidden = true;
-      joined.onMessage('dev:capabilities', allowed => {
-        if (directory === joined) createDev.hidden = allowed !== true;
+    for (const [button, capability] of [[createDev, 'dev:capabilities'], [createShotgun, 'shotgun:capabilities']]) {
+      if (!button) continue;
+      button.hidden = true;
+      joined.onMessage(capability, allowed => {
+        if (directory === joined) button.hidden = allowed !== true;
       });
-      joined.send('dev:capabilities');
+      joined.send(capability);
     }
     joined.onMessage('lobbies', lobbies => { if (directory === joined) renderDirectory(lobbies); });
     joined.onLeave(() => {
@@ -368,6 +376,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onStartGes
   };
   create.addEventListener('click', () => createRoom());
   createDev?.addEventListener('click', () => createRoom({ dev: true }));
+  createShotgun?.addEventListener('click', () => createRoom({ shotgun: true }));
   restartMode?.addEventListener('change', () => room?.send('lobby:restart-mode', restartMode.value));
   lobbyChat?.addEventListener('submit', event => {
     event.preventDefault();

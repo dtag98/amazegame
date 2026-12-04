@@ -41,11 +41,12 @@ function voiceFixture(t, getUserMedia) {
 
 test('the local mic indicator shows muted, quiet and sound in spectator chat', async t => {
   const track = Object.assign(new EventTarget(), { enabled: false, readyState: 'live', stop() {} });
-  const { voice, indicator, setAmplitude } = voiceFixture(t, async () => ({
+  const { voice, indicator, status, setAmplitude } = voiceFixture(t, async () => ({
     getAudioTracks: () => [track], getTracks: () => [track],
   }));
   assert.equal(indicator.dataset.signal, 'muted');
   voice.setSpectating(true);
+  assert.equal(status.textContent, 'Only spectators can hear you live.');
   await voice.toggle();
   assert.equal(indicator.dataset.signal, 'quiet');
   setAmplitude(0.2);
@@ -61,17 +62,20 @@ test('the match mic requires a toggle, pauses outside play, and releases its inp
     enabled: false, readyState: 'live', stop() { this.readyState = 'ended'; },
   });
   const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
-  const { voice, sent } = voiceFixture(t, async () => {
+  const { voice, sent, status } = voiceFixture(t, async () => {
     permissionRequests++;
     return stream;
   });
 
   voice.setPlaying(true);
+  assert.equal(status.textContent, '');
   assert.equal(permissionRequests, 0);
   await voice.toggle();
+  assert.match(status.textContent, /Live voice unavailable/);
   assert.equal(track.enabled, true);
   assert.deepEqual(sent, [['voice:mic', true]]);
   voice.setPlaying(false);
+  assert.match(status.textContent, /Mic paused/);
   assert.equal(track.enabled, false);
   voice.setPlaying(true);
   assert.equal(track.enabled, true);

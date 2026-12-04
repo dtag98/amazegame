@@ -521,7 +521,9 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     }
     const beats = capture.blocksControls ? undefined : updateMatchAudio(elapsed);
     poseActors(beats);
-    return view.render({ ...cameraPosition, yaw, pitch }) !== false;
+    const { shotgun, hostId } = room.state;
+    const showShotgun = shotgun && hostId === room.sessionId && isLive() && !capture.blocksControls;
+    return view.render({ ...cameraPosition, yaw, pitch, showShotgun }) !== false;
   }
 
   function poseActors(beats) {
