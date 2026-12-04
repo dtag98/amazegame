@@ -2,7 +2,7 @@ const consentedClose = 4000;
 const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
 
 function lobbyLabel(lobby) {
-  return lobby.shotgun ? '[Shotgun] ' : lobby.dev ? '[Dev] ' : '';
+  return lobby.dev ? '[Dev] ' : '';
 }
 
 export function createLobbyFlow({ client, status, onAccount, onStart, onStartGesture, onGameClosed, onWaitingChat, onAudioGesture, timing = {} }) {

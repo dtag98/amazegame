@@ -15,6 +15,7 @@ import { stepPlayer } from '../../shared/maze/player-motion.js';
 import { createEnemy, enemySettings } from '../../shared/maze/enemy.js';
 import { createRoundProgression, progressionSettings } from '../../shared/maze/round-progression.js';
 import { stepModes } from '../../shared/maze/movement-audio.js';
+import { shotgunCooldownMs, traceShotgun } from '../../shared/maze/shotgun.js';
 import { installMimicVoice } from './mimic-voice.js';
 import { installLobbyTools, isDevAccount } from './dev/lobby-tools.js';
 
@@ -168,16 +169,21 @@ const minimumMoveInputInterval = 1000 / 120;
 const pitchLimit = Math.PI / 2 - 0.01;
 const idleInput = Object.freeze({ forward: 0, strafe: 0, sprintHeld: false });
 
-function readMazeInput(data) {
-  if (!data || typeof data !== 'object') return null;
-  const { forward, strafe, sprint, yaw, pitch } = data;
-  if (![-1, 0, 1].includes(forward) || ![-1, 0, 1].includes(strafe)
-      || typeof sprint !== 'boolean' || !Number.isFinite(yaw) || !Number.isFinite(pitch)) return null;
+function readAim({ yaw, pitch }) {
+  if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return null;
   return {
-    forward, strafe, sprintHeld: sprint,
     yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
     pitch: Math.max(-pitchLimit, Math.min(pitchLimit, pitch)),
   };
+}
+
+function readMazeInput(data) {
+  if (!data || typeof data !== 'object') return null;
+  const { forward, strafe, sprint } = data;
+  if (![-1, 0, 1].includes(forward) || ![-1, 0, 1].includes(strafe)
+      || typeof sprint !== 'boolean') return null;
+  const aim = readAim(data);
+  return aim && { forward, strafe, sprintHeld: sprint, ...aim };
 }
 
 class Capture extends Schema {
@@ -211,6 +217,7 @@ class Player extends Schema {
     this.pitch = 0;
     this.stamina = 1;
     this.caught = false;
+    this.shot = false;
     this.stepMode = stepModes.idle;
     this.stepSpeed = 0;
     this.chaseMusic = false;
@@ -219,7 +226,7 @@ class Player extends Schema {
 defineTypes(Player, {
   id: 'string', username: 'string', x: 'number', y: 'number', z: 'number',
   yaw: 'number', pitch: 'number', stamina: 'number', caught: 'boolean', stepMode: 'uint8', stepSpeed: 'number', chaseMusic: 'boolean',
-  capture: Capture,
+  capture: Capture, shot: 'boolean',
 });
 
 class Mimic extends Schema {
@@ -280,6 +287,7 @@ class GameRoom extends Room {
     this.setState(new GameState(this.maxClients, dev, shotgun));
     this.voice = installMimicVoice(this);
     if (this.state.dev) this.lobbyTools = installLobbyTools(this);
+    this.onMessage('shotgun:fire', (client, data) => this.fireShotgun(client, data));
     this.onMessage('lobby:start', client => {
       if (this.state.phase !== 'waiting' || !this.state.players.has(client.sessionId)
           || client.sessionId !== this.state.hostId) {
@@ -333,6 +341,7 @@ class GameRoom extends Room {
     this.state.restartSeconds = 0;
     this.state.finalView = undefined;
     this.state.round++;
+    this.nextShotAt = 0;
     this.state.spawnRevision = (this.state.spawnRevision ?? 0) + 1;
     this.voice.resetRound();
     const now = performance.now();
@@ -401,6 +410,7 @@ class GameRoom extends Room {
       player.stamina = 1;
       player.capture = undefined;
       player.caught = false;
+      player.shot = false;
       player.stepMode = stepModes.idle;
       player.stepSpeed = 0;
       player.chaseMusic = false;
@@ -463,7 +473,23 @@ class GameRoom extends Room {
     this.lobbyTools?.update(this.enemy, now);
   }
 
-  markCaught(player, pose) {
+  fireShotgun(client, data) {
+    const { shotgun, hostId, phase, round } = this.state;
+    if (!shotgun || phase !== 'started' || client.sessionId !== hostId ||
+        !isShotgunner(client.userData?.sub) || data?.round !== round) return;
+    const host = this.matchPlayers.get(hostId)?.player;
+    const aim = host && readAim(data);
+    const now = performance.now();
+    if (!aim || now < this.nextShotAt) return;
+
+    this.nextShotAt = now + shotgunCooldownMs;
+    const players = [...this.matchPlayers.values()].map(({ player }) => player);
+    const { origin, pellets, target } = traceShotgun(maze, host, players, aim);
+    this.broadcast('shotgun:shot', { round, hostId, origin, pellets });
+    if (target) this.markCaught(target, undefined, true);
+  }
+
+  markCaught(player, pose, shot = false) {
     if (this.matchPlayers.get(player.id)?.player !== player) return;
     this.matchPlayers.delete(player.id);
     this.voice.retire(player.id);
@@ -471,6 +497,7 @@ class GameRoom extends Room {
     player.stepSpeed = 0;
     player.chaseMusic = false;
     if (pose) player.capture = new Capture(this.state.round, player, pose);
+    player.shot = shot;
     player.caught = true;
     const now = performance.now();
     this.progression.captured(now);
@@ -486,7 +513,6 @@ class GameRoom extends Room {
         count: players.size, capacity: this.maxClients,
         phase,
         ...(this.state.dev ? { dev: true } : {}),
-        ...(this.state.shotgun ? { shotgun: true } : {}),
       });
     } else if (!waitingLobbies.delete(this.roomId)) return;
     for (const directory of directoryRooms) directory.broadcast('lobbies', lobbySnapshot());
