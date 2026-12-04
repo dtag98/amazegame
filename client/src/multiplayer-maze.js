@@ -40,8 +40,8 @@ function angleDifference(angle, target) {
   return Math.atan2(Math.sin(target - angle), Math.cos(target - angle));
 }
 
-function createActor(view, maze, pose, radius, mimic = false) {
-  const suit = view.addSuit({ fitWalls: true, mimic });
+function createActor(view, maze, pose, radius, options) {
+  const suit = view.addSuit({ fitWalls: true, ...options });
   const current = { ...pose };
   let target = pose;
   const motion = { dx: 0, dz: 0, elapsed: 0, reposition: false, stepBeat: undefined };
@@ -399,7 +399,9 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
       };
       const actor = actors.get(id);
       if (actor) actor.update(pose);
-      else actors.set(id, createActor(view, maze, pose, dimensions.playerRadius));
+      else actors.set(id, createActor(view, maze, pose, dimensions.playerRadius, {
+        holdsShotgun: state.shotgun && id === state.hostId,
+      }));
     }
     for (const [id, actor] of actors) {
       if (players.has(id) && !players.get(id).caught) continue;
@@ -412,7 +414,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
       const { x, z, yaw, lookPitch, stepMode, stepSpeed } = state.mimic;
       const pose = { x, z, yaw, pitch: lookPitch, stepMode: stepMode ?? stepModes.idle, stepSpeed };
       if (mimic) mimic.update(pose);
-      else mimic = createActor(view, maze, pose, enemySettings.radius, true);
+      else mimic = createActor(view, maze, pose, enemySettings.radius, { mimic: true });
     } else if (mimic) {
       footsteps.remove(mimicFootstepId);
       mimic.dispose();

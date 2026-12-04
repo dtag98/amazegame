@@ -37,7 +37,7 @@ function barrel(length, radius) {
   return geometry;
 }
 
-function createShotgunModel() {
+export function createShotgunModel() {
   const model = new Group();
   model.name = 'Shotgun';
   const steel = finish(0x53606a, 0.53, 0.3);
