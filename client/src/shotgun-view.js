@@ -88,6 +88,7 @@ export function createShotgunView(fov) {
   const scene = new Scene();
   const camera = new PerspectiveCamera(fov, 1, 0.05, 4);
   const model = createShotgunModel();
+  const depth = 0.62;
   model.rotation.set(-0.08, 0.56, -0.11);
   camera.add(model);
   scene.add(camera, new HemisphereLight(0xddeaff, 0x7e6250, 1.35));
@@ -100,12 +101,13 @@ export function createShotgunView(fov) {
     resize(aspect) {
       camera.aspect = aspect;
       camera.updateProjectionMatrix();
-      const depth = 0.62;
       const halfHeight = depth * Math.tan(fov * Math.PI / 360);
       model.position.set(halfHeight * aspect * 0.48, -halfHeight * 0.40, -depth);
       model.scale.setScalar(0.87 * Math.min(1, aspect / 0.95));
     },
-    render(renderer) {
+    render(renderer, recoil) {
+      model.rotation.x = -0.08 + recoil * 0.18;
+      model.position.z = -depth + recoil * 0.055;
       const { autoClear } = renderer;
       // Keep the viewmodel depth-tested against itself, including when facing a wall.
       renderer.autoClear = false;

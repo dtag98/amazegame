@@ -136,6 +136,7 @@ main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; 
 #maze-mic-status:empty { display: none; }
 #maze-stamina { width: min(9rem, 40vw); accent-color: var(--amber); }
 .maze-instructions { margin: 0; color: var(--muted); }
+#shotgun-hint:not([hidden]) { display: block; }
 #scene { width: 100%; height: clamp(280px, 64vh, 640px); overflow: hidden; background: #07090c; }
 #scene canvas { display: block; width: 100%; height: 100%; }
 .capture-blackout {

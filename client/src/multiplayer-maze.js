@@ -10,6 +10,8 @@ import { createMatchFootsteps } from './match-footsteps.js';
 import { createMatchMusic } from './match-music.js';
 import { smoothMazePosition } from './maze-presentation.js';
 import { createMultiplayerVoice } from './mimic-voice.js';
+import { createShotgunAudio } from './shotgun-audio.js';
+import { shotgunCooldownMs } from '../../shared/maze/shotgun.js';
 
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']);
 const inputIntervalMs = 50;
@@ -91,6 +93,8 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
   let music = createMatchMusic({ ...musicTracks, audioContext });
   const footsteps = createMatchFootsteps({ url: `${audioPath}footsteps.wav`, audioContext });
   const punch = createCapturePunch({ url: `${audioPath}capture-punch.wav`, audioContext });
+  const shotgunAudio = room.state.shotgun
+    ? createShotgunAudio(audioContext, `${audioPath}shotgun-fire.wav`) : undefined;
   let localPlayer;
   let mimic;
   let yaw = 0;
@@ -124,6 +128,8 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
   const messages = panel.querySelector('#messages');
   const fullscreen = panel.querySelector('#toggle-fullscreen');
   const instructions = panel.querySelector('.maze-instructions');
+  const shotgunHint = panel.querySelector('#shotgun-hint');
+  let nextShotAt = 0;
   const overlay = document.createElement('div');
   overlay.className = 'capture-blackout';
   overlay.hidden = true;
@@ -143,6 +149,21 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
   const isLive = () => enteredMatch && localPlayer && !caught && room.state.phase === 'started';
   const playing = () => !disposed && isLive() && !capture.blocksControls &&
     !document.hidden && document.hasFocus() && !editable(document.activeElement);
+  const hasShotgun = () => room.state.shotgun && room.state.hostId === room.sessionId && isLive() &&
+    !capture.blocksControls;
+  const removeShotgunShots = room.state.shotgun ? room.onMessage('shotgun:shot', shot => {
+    if (shot.round !== room.state.round) return;
+    const local = shot.hostId === room.sessionId;
+    view.showShotgunShot(shot, local);
+    if (local) {
+      nextShotAt = performance.now() + shotgunCooldownMs;
+      void shotgunAudio.play();
+    } else if (hasView && !document.hidden && !capture.blocksControls &&
+        Math.hypot(cameraPosition.x - shot.origin.x, cameraPosition.z - shot.origin.z) < 16) {
+      const pose = { player: { ...cameraPosition }, yaw, pitch, ...spatialSource(shot.origin), range: 16 };
+      void shotgunAudio.play(pose);
+    }
+  }) : undefined;
   const removeDevSnapshots = room.state.dev
     ? room.onMessage('dev:snapshot', async data => {
       if (caught || room.state.hostId !== room.sessionId) return;
@@ -205,6 +226,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     micButton.hidden = micStatus.hidden = !localPlayer;
     if (micIndicator) micIndicator.hidden = !localPlayer;
     fullscreen.hidden = instructions.hidden = !localPlayer || caught;
+    updateShotgunHint();
     chat.hidden = messages.hidden = !localPlayer || !spectating;
     chat.inert = obscured;
     const over = room.state.phase === 'round-over';
@@ -222,6 +244,14 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     roundResult.hidden = !winnerName;
     const result = winnerName ? `${winnerName} wins${lms ? ` · Last Man Standing ${lmsSeconds}s` : ''}` : '';
     if (roundResult.textContent !== result) roundResult.textContent = result;
+  }
+
+  function updateShotgunHint() {
+    shotgunHint.hidden = !hasShotgun();
+    if (shotgunHint.hidden) return;
+    const remaining = Math.ceil((nextShotAt - performance.now()) / 1000);
+    const label = remaining > 0 ? `Shotgun ready in ${remaining}s` : 'Left-click to fire';
+    if (shotgunHint.textContent !== label) shotgunHint.textContent = label;
   }
 
   function survivors() {
@@ -288,6 +318,8 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     const entering = !enteredMatch && !local.caught && state.phase === 'started';
     if (round !== state.round) {
       round = state.round;
+      nextShotAt = 0;
+      view.clearShotgunShot();
       lastLiveView = undefined;
       capture.roundChanged();
       watch(undefined);
@@ -316,7 +348,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
       tools = undefined;
       devControls = requestedDev = false;
       const snapshot = local.capture?.round === round ? local.capture : undefined;
-      if (captureRound !== round && (snapshot || aliveRound === round)) {
+      if (!local.shot && captureRound !== round && (snapshot || aliveRound === round)) {
         captureRound = round;
         if (!document.hidden) {
           const pose = snapshot?.toJSON?.() ?? snapshot;
@@ -439,6 +471,11 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     yaw = angleDifference(0, yaw - event.movementX * mouseSensitivity);
     pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch - event.movementY * mouseSensitivity));
   });
+  listen(canvas, 'mousedown', event => {
+    if (event.button !== 0 || !lockedForPlay || !hasLock() || !playing() || !hasShotgun() ||
+        performance.now() < nextShotAt) return;
+    room.send('shotgun:fire', { round, yaw, pitch });
+  });
   listen(window, 'keydown', event => {
     if (event.code === 'KeyB' && devControls && localPlayer && !caught && !editable(event.target)) {
       event.preventDefault();
@@ -490,6 +527,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
       const elapsed = Math.max(0, now - lastFrame) / 1000;
       lastFrame = now;
       if (!localPlayer) return;
+      updateShotgunHint();
 
       const blend = 1 - Math.exp(-22 * elapsed);
       for (const actor of actors.values()) actor.advance(blend, elapsed);
@@ -521,9 +559,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     }
     const beats = capture.blocksControls ? undefined : updateMatchAudio(elapsed);
     poseActors(beats);
-    const { shotgun, hostId } = room.state;
-    const showShotgun = shotgun && hostId === room.sessionId && isLive() && !capture.blocksControls;
-    return view.render({ ...cameraPosition, yaw, pitch, showShotgun }) !== false;
+    return view.render({ ...cameraPosition, yaw, pitch, showShotgun: hasShotgun() }) !== false;
   }
 
   function poseActors(beats) {
@@ -574,6 +610,9 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
     removeDevSnapshots?.();
     removeReplayStatus?.();
     removeWatchedAudio();
+    removeShotgunShots?.();
+    shotgunAudio?.dispose();
+    shotgunHint.hidden = true;
     tools?.dispose();
     capture.dispose();
     punch.dispose();

@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { layout } from '../shared/maze/layout.js';
 import { createMaze, dimensions } from '../shared/maze/maze.js';
 import { stepModes } from '../shared/maze/movement-audio.js';
+import { shotgunCooldownMs } from '../shared/maze/shotgun.js';
 import { createVoiceReceiver, liveFrameBytes, readLiveFrame, sendVoiceClip } from '../shared/maze/voice-wire.js';
 
 const gameDirectory = new URL('../server/game/', import.meta.url);
@@ -78,7 +79,7 @@ function openHandshake(url, { origin, token }) {
   });
 }
 
-test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async t => {
+test('Colyseus authenticates the WebSocket upgrade', { timeout: 45_000 }, async t => {
   const keyDirectory = await mkdtemp(join(tmpdir(), 'amazegame-handshake-'));
   t.after(() => rm(keyDirectory, { recursive: true, force: true }));
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -102,8 +103,14 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     import { createRoundProgression } from ${JSON.stringify(new URL('../shared/maze/round-progression.js', import.meta.url).href)};
     await gameServerReady;
     process.on('message', ({ roomId, sessionId, capture, failPlacement, playVoice, movementScene, chaseFrom,
-      mimicState = 'chasing', finishRound, bypassGrace, safeSurvivor }) => {
+      mimicState = 'chasing', finishRound, bypassGrace, safeSurvivor, shotgunPositions }) => {
       const room = matchMaker.getLocalRoomById(roomId);
+      if (shotgunPositions) {
+        for (const [id, position] of shotgunPositions) {
+          Object.assign(room.state.players.get(id), position);
+        }
+        return;
+      }
       if (finishRound) {
         for (const { player } of room.matchPlayers.values()) room.markCaught(player);
         return;
@@ -820,7 +827,8 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     await normal.leave();
 
     const shotgunHost = await track(shotgunner.create('game', { shotgun: true }));
-    await until(() => lobbies.some(lobby => lobby.id === shotgunHost.roomId && lobby.shotgun && !lobby.dev));
+    await until(() => lobbies.some(lobby => lobby.id === shotgunHost.roomId));
+    assert.equal(lobbies.find(lobby => lobby.id === shotgunHost.roomId).shotgun, undefined);
     const shotgunGuestId = 'shotgun_guest';
     const guestWatcher = await track(player(shotgunGuestId).joinOrCreate('lobby-directory'));
     guestWatcher.onMessage('lobbies', () => {});
@@ -831,10 +839,50 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     shotgunHost.send('lobby:restart-mode', 'manual');
     shotgunHost.send('lobby:start');
     await until(() => shotgunGuest.state.phase === 'started' && shotgunGuest.state.mimic);
+
+    const openSpawns = layout.flatMap((row, z) => [...row].flatMap((tile, x) =>
+      tile === '.' ? [maze.cellCenter(z, x)] : []));
+    const firingLane = openSpawns.flatMap(origin => directions.map(({ dx, dz, yaw }) => ({
+      origin, target: { x: origin.x + dx * maze.spacing, z: origin.z + dz * maze.spacing }, yaw,
+    }))).find(({ origin, target }) => maze.canOccupy(target.x, target.z, radius) &&
+      maze.hasClearSegment(origin, target, radius));
+    const { origin: firingOrigin, target, yaw } = firingLane;
+    server.send({ roomId: shotgunHost.roomId, shotgunPositions: [
+      [shotgunHost.sessionId, firingOrigin], [shotgunGuest.sessionId, target],
+    ] });
+    await until(() => distanceFrom(playerState(shotgunHost), firingOrigin) < 0.01 &&
+      distanceFrom(playerState(shotgunGuest), target) < 0.01);
+
+    const shots = [];
+    const heardShots = [];
+    shotgunHost.onMessage('shotgun:shot', shot => shots.push(shot));
+    shotgunGuest.onMessage('shotgun:shot', shot => heardShots.push(shot));
+    shotgunGuest.send('shotgun:fire', { round: 1, yaw, pitch: 0 });
+    shotgunHost.send('shotgun:fire', { round: 0, yaw, pitch: 0 });
+    shotgunHost.send('shotgun:fire', { round: 1, yaw, pitch: 1.5 });
+    await until(() => shots.length === 1 && heardShots.length === 1);
+    assert.equal(shots[0].hostId, shotgunHost.sessionId);
+    assert.equal(shots[0].pellets.length, 7);
+    assert.equal(playerState(shotgunGuest).caught, false);
+
+    shotgunHost.send('shotgun:fire', { round: 1, yaw, pitch: 0 });
+    await delay(150);
+    assert.equal(shots.length, 1);
+    assert.equal(playerState(shotgunGuest).caught, false);
+    await delay(shotgunCooldownMs);
+    shotgunHost.send('shotgun:fire', { round: 1, yaw, pitch: 0 });
+    await until(() => shots.length === 2 && playerState(shotgunGuest).caught);
+    assert.equal(playerState(shotgunGuest).shot, true);
+    assert.equal(playerState(shotgunGuest).capture, undefined);
+    assert.ok(shotgunGuest.state.mimic);
+
     server.send({ roomId: shotgunHost.roomId, finishRound: true });
     await until(() => shotgunGuest.state.phase === 'round-over');
     shotgunHost.send('round:restart');
     await until(() => shotgunGuest.state.round === 2 && !playerState(shotgunGuest, shotgunHost).caught);
+    assert.equal(playerState(shotgunGuest).shot, false);
+    shotgunHost.send('shotgun:fire', { round: 2, yaw, pitch: 1.5 });
+    await until(() => shots.length === 3);
 
     const guestLeft = new Promise(resolve => shotgunGuest.onLeave(resolve));
     await shotgunHost.leave();

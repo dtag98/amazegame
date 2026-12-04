@@ -1,6 +1,6 @@
 import {
   Box3, BufferGeometry, CubicBezierCurve3, Float32BufferAttribute, Group, MathUtils,
-  Mesh, PCFSoftShadowMap, PerspectiveCamera, Vector3, WebGLRenderer,
+  LineBasicMaterial, LineSegments, Mesh, PCFSoftShadowMap, PerspectiveCamera, Vector3, WebGLRenderer,
 } from 'three';
 import { createCaptureTorso, createExplorationSuit, createExplorationSuitFist } from '../src/exploration-suit.js';
 import { availableWallClearance, suitFootprint, wallSuitPosition } from '../src/maze-presentation.js';
@@ -321,6 +321,8 @@ export function createMazeView(host, maze) {
   const lightAim = new Vector3();
   let fittedSuitRadius;
   let shotgunView;
+  let shotTracers;
+  let shotAt = -Infinity;
   let disposed = false;
   host.append(canvas);
 
@@ -352,6 +354,32 @@ export function createMazeView(host, maze) {
   return {
     canvas,
     contextAvailable,
+
+    showShotgunShot({ origin, pellets }, local) {
+      if (!shotTracers) {
+        shotTracers = new LineSegments(new BufferGeometry(), new LineBasicMaterial({
+          color: 0xffd78a, transparent: true, depthWrite: false,
+        }));
+        shotTracers.geometry.setAttribute('position', new Float32BufferAttribute(pellets.length * 6, 3));
+        shotTracers.frustumCulled = false;
+        scene.add(shotTracers);
+      }
+      const muzzle = local ? new Vector3(0.12, -0.17, -0.45).applyMatrix4(camera.matrixWorld) : undefined;
+      const vertices = shotTracers.geometry.getAttribute('position');
+      for (const [index, end] of pellets.entries()) {
+        const length = Math.hypot(end.x - origin.x, end.y - origin.y, end.z - origin.z);
+        const start = muzzle && length > 0.8 ? muzzle : origin;
+        vertices.setXYZ(index * 2, start.x, start.y, start.z);
+        vertices.setXYZ(index * 2 + 1, end.x, end.y, end.z);
+      }
+      vertices.needsUpdate = true;
+      shotAt = undefined;
+    },
+
+    clearShotgunShot() {
+      shotAt = -Infinity;
+      if (shotTracers) shotTracers.visible = false;
+    },
 
     addSuit({ fitWalls = false, capture = false, mimic = false } = {}) {
       const suit = createExplorationSuit({ height: 1.7 });
@@ -447,13 +475,21 @@ export function createMazeView(host, maze) {
       } else {
         aimCaptureLight();
       }
+      // Start the flash on its first rendered frame, including on slow devices.
+      const now = performance.now();
+      shotAt ??= now;
+      const shotAge = now - shotAt;
+      if (shotTracers) {
+        shotTracers.visible = !strike && shotAge < 115;
+        shotTracers.material.opacity = Math.max(0, 1 - shotAge / 115) * 0.85;
+      }
       renderer.render(scene, camera);
       if (showShotgun) {
         if (!shotgunView) {
           shotgunView = createShotgunView(viewFov);
           shotgunView.resize(camera.aspect);
         }
-        shotgunView.render(renderer);
+        shotgunView.render(renderer, Math.max(0, 1 - shotAge / 230));
       }
       return contextAvailable();
     },
