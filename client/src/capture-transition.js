@@ -1,12 +1,15 @@
 const blackHoldMs = 120;
 const fadeMs = 800;
-const deadlineMs = 1500;
+const deadlineMs = 2150;
+const fadeCleanupGraceMs = 120;
 
 export function createCaptureTransition({ overlay, canvas, punch, onPrepare, onReveal,
   schedule = setTimeout, cancel = clearTimeout }) {
   let phase;
   let film;
-  let shownPeak;
+  let shownWindup;
+  let shownStrike;
+  let shownContact;
   let openingAt;
   let blackoutAt;
   let fadeAt;
@@ -61,39 +64,60 @@ export function createCaptureTransition({ overlay, canvas, punch, onPrepare, onR
       }
       phase = 'approach';
       film = presentation;
-      shownPeak = false;
+      shownWindup = shownStrike = shownContact = false;
       openingAt = undefined;
       watchdog = schedule(skip, deadlineMs);
     },
 
     frame(time, drawDestination) {
       if (phase === 'approach') {
-        if (shownPeak || !film) {
-          cut(time, shownPeak);
+        if (!film) {
+          cut(time, false);
+        } else if (shownContact) {
+          if (film.contextAvailable?.() === false) skip();
+          else cut(time, true);
         } else {
           const elapsed = Math.max(0, time - (openingAt ?? time));
+          const { durationMs, windupStartMs, windupReadMs, strikeStartMs, strikeReadMs } = film;
+          let poseTime = Math.min(elapsed, durationMs);
+          if (!shownWindup && windupReadMs !== undefined && elapsed > strikeStartMs) {
+            poseTime = windupReadMs;
+          } else if (!shownStrike && strikeReadMs !== undefined && elapsed >= durationMs) {
+            poseTime = strikeReadMs;
+          }
           let drawn;
           try {
-            drawn = film.render(Math.min(elapsed, film.durationMs));
+            drawn = film.render(poseTime);
           } catch {
             drawn = false;
           }
           if (drawn) {
             openingAt ??= time;
             canvas.style.visibility = '';
-            shownPeak = elapsed >= film.durationMs;
+            shownWindup ||= poseTime >= windupReadMs && poseTime <= strikeStartMs;
+            shownStrike ||= poseTime >= strikeReadMs && poseTime < durationMs;
+            shownContact = poseTime === durationMs;
+          } else if (windupStartMs !== undefined && poseTime >= windupStartMs) {
+            skip();
           } else cut(time, false);
         }
         return;
       }
 
-      if (!drawDestination()) return;
+      if (!drawDestination()) {
+        if (phase === 'black') needsDestinationFrame = true;
+        return;
+      }
+      const destinationWasReady = !needsDestinationFrame;
       needsDestinationFrame = false;
       if (canvas.style.visibility === 'hidden') canvas.style.visibility = '';
       if (phase === 'black' && time - blackoutAt >= blackHoldMs) {
         phase = 'fade';
-        fadeAt = time;
-      } else if (phase === 'fade' && time > fadeAt) {
+        fadeAt = destinationWasReady ? blackoutAt + blackHoldMs : time;
+        cancel(watchdog);
+        watchdog = schedule(skip, fadeMs + fadeCleanupGraceMs);
+      }
+      if (phase === 'fade' && time > fadeAt) {
         const firstVisibleFrame = overlay.style.opacity === '1';
         const progress = Math.min(1, (time - fadeAt) / fadeMs);
         overlay.style.opacity = String(1 - progress);

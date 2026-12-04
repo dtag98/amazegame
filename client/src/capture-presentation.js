@@ -13,6 +13,15 @@ const compactScale = 0.32;
 const compactLungeStart = 0.196;
 const compactLungeEnd = 0.185;
 const visorHeight = 1.551;
+const windupMs = 420;
+const windupReadOffsetMs = 357;
+const fistRaiseMs = windupMs * 0.36;
+const fistCockOffsetMs = windupMs * 0.22;
+const shoulderLeadMs = windupMs * 0.08;
+const torsoPullback = 0.14;
+const torsoOvershoot = 0.02;
+const strikeMs = 130;
+const strikeReadOffsetMs = 102;
 
 function shortestTurn(from, to) {
   const difference = to - from;
@@ -57,36 +66,82 @@ export function createCapturePresentation(view, maze, snapshot, lastLiveView) {
   const { playerX, playerZ, openingYaw, openingPitch, mimicYaw, mimicPitch, distance, targetYaw, turn, turnMs, lungeMs, compact, grabSide, grabStrength } = plan;
   const actor = view.addSuit({ capture: true });
   const focus = new Vector3();
-  const durationMs = turnMs + lungeMs;
+  const windupStartMs = turnMs + lungeMs;
+  const windupReadMs = windupStartMs + windupReadOffsetMs;
+  const strikeStartMs = windupStartMs + windupMs;
+  const strikeReadMs = strikeStartMs + strikeReadOffsetMs;
+  const durationMs = strikeStartMs + strikeMs;
   const startDistance = compact ? compactLungeStart : distance;
   const endDistance = compact ? compactLungeEnd : worldLungeEnd;
   const mimicTurn = shortestTurn(mimicYaw, targetYaw);
+  const strikeSide = -grabSide;
+  const rightX = Math.cos(targetYaw);
+  const rightZ = -Math.sin(targetYaw);
   actor.visor.geometry.computeBoundingBox();
   let disposed = false;
 
   return {
+    windupStartMs,
+    windupReadMs,
+    strikeStartMs,
+    strikeReadMs,
     durationMs,
+    contextAvailable() {
+      return !disposed && view.contextAvailable?.() !== false;
+    },
     render(elapsedMs) {
       if (disposed || !Number.isFinite(elapsedMs)) return false;
       const elapsed = MathUtils.clamp(elapsedMs, 0, durationMs);
       const turnProgress = MathUtils.clamp(elapsed / (turnMs || lungeMs * 0.56), 0, 1);
+      const turnEase = ease(turnProgress);
       const lunge = MathUtils.clamp((elapsed - turnMs) / lungeMs, 0, 1);
-      const depth = MathUtils.lerp(startDistance, endDistance, lunge ** 2.6);
+      const closing = MathUtils.lerp(lunge, 1, MathUtils.smoothstep(lunge, 0.8, 1));
+      const depth = MathUtils.lerp(startDistance, endDistance, closing ** 2.6);
       const aim = ease(elapsed / (turnMs + lungeMs * 0.43));
       const roll = turnMs ? -Math.sign(turn) * MathUtils.degToRad(MathUtils.lerp(4, 7, grabStrength)) *
-        Math.sin(Math.PI * 0.92 * turnProgress) * (1 - lunge) : 0;
+        Math.sin(Math.PI * 0.92 * turnProgress) * (1 - closing) : 0;
+      const windupTime = elapsed - windupStartMs;
+      const windupEase = ease(windupTime / windupMs);
+      const strikeTime = elapsed - strikeStartMs;
+      const raise = ease(windupTime / fistRaiseMs);
+      const cock = ease((windupTime - fistCockOffsetMs) / (windupMs - fistCockOffsetMs));
+      const strikeProgress = MathUtils.clamp(strikeTime / strikeMs, 0, 1);
+      const hand = MathUtils.clamp((strikeProgress - 0.12) / 0.88, 0, 1);
+      const sweep = hand ** 1.65;
+      const drive = hand ** 2.7;
+      const shoulderDrive = MathUtils.smoothstep(strikeProgress, 0, 0.74);
+      const torsoDrive = 0.82 * shoulderDrive + 0.18 * drive;
+      const elbowRelease = MathUtils.smoothstep(strikeProgress, 0.08, 0.81);
+      const loadProgress = MathUtils.clamp((windupTime + shoulderLeadMs) / (windupMs + shoulderLeadMs), 0, 1);
+      const shoulderLoad = ease(loadProgress);
+      const shoulderShift = -strikeSide * (compact ? 0.014 : 0.026) * shoulderLoad * (1 - 0.22 * torsoDrive);
+      const torsoDepth = -torsoPullback * windupEase + (torsoPullback + torsoOvershoot) * torsoDrive;
+      const torso = shoulderLoad > 0 ? {
+        depth: torsoDepth,
+        depthLimit: torsoDepth < 0 ? -torsoPullback : torsoOvershoot,
+        pitch: -0.24 * shoulderLoad + 0.31 * torsoDrive,
+        yaw: strikeSide * (0.36 * shoulderLoad - 0.50 * torsoDrive),
+        roll: strikeSide * (0.09 * shoulderLoad - 0.13 * torsoDrive),
+        side: windupTime > 0 ? strikeSide : undefined,
+      } : undefined;
+      const impact = elapsed === durationMs ? 1 : 0;
+      const shoulderFraming = 0.06 * shoulderLoad * (1 - 0.65 * torsoDrive);
 
       actor.setPose({
-        x: playerX - Math.sin(targetYaw) * depth,
+        x: playerX - Math.sin(targetYaw) * depth + rightX * shoulderShift,
         y: compact ? dimensions.eyeHeight - visorHeight * compactScale : 0,
-        z: playerZ - Math.cos(targetYaw) * depth,
+        z: playerZ - Math.cos(targetYaw) * depth + rightZ * shoulderShift,
         yaw: compact ? targetYaw : mimicYaw + mimicTurn * aim,
-        pitch: compact ? 0.025 * lunge : MathUtils.lerp(mimicPitch, 0.12, aim),
+        pitch: (compact ? 0.025 * closing : MathUtils.lerp(mimicPitch, 0.12, aim)) + 0.028 * shoulderLoad + 0.032 * torsoDrive,
         scale: compact ? compactScale : 1,
         helmetOnly: compact,
+        torso,
       });
       actor.visor.geometry.boundingBox.getCenter(focus);
       actor.visor.localToWorld(focus);
+      const baseYaw = openingYaw + turn * turnEase;
+      const focusYaw = Math.atan2(playerX - focus.x, playerZ - focus.z);
+      const followYaw = 0.65 * ease(windupTime / 120) * shortestTurn(baseYaw, focusYaw);
       const centerPitch = Math.atan2(focus.y - dimensions.eyeHeight, Math.hypot(focus.x - playerX, focus.z - playerZ));
       const grab = grabStrength * ease(elapsed / 43) * (1 - ease((elapsed - 48) / 66));
       actor.setGrab(grabSide, grab);
@@ -94,12 +149,14 @@ export function createCapturePresentation(view, maze, snapshot, lastLiveView) {
       return view.render({
         x: playerX,
         z: playerZ,
-        yaw: openingYaw + turn * ease(turnProgress),
-        pitch: MathUtils.lerp(openingPitch, centerPitch, ease(turnProgress)),
-        roll,
+        yaw: baseYaw + followYaw + strikeSide * 0.037 * impact,
+        pitch: MathUtils.lerp(openingPitch, centerPitch, turnEase) - shoulderFraming - 0.052 * impact,
+        roll: roll - strikeSide * 0.066 * impact,
         visor: actor.visor,
         focus,
-        framing: ease(lunge),
+        framing: ease(closing),
+        zoomOut: windupEase * (0.28 - 0.23 * torsoDrive),
+        strike: windupTime > 0 ? { side: strikeSide, raise, cock, elbowRelease, sweep, drive } : undefined,
       });
     },
     dispose() {

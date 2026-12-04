@@ -179,7 +179,7 @@ function buildLimbs(root, body, { fabric, seam, rubber, sole }) {
     ].map(([y, width, depth, centerZ, fold, offset]) => [y, width, depth, centerZ, fold, side * offset]);
     skinFabric(shoulder, paddedFabric(sleeve, side * 0.85), fabric, [shoulder, elbow],
       y => 1 - MathUtils.smoothstep(y, -0.3, -0.15));
-    box(elbow, seam, [side * (0.066 - 0.087), -0.420 + 0.225, 0.055 - 0.075], [0.118, 0.026, 0.114], 0.011);
+    box(elbow, seam, [side * (0.066 - 0.087), -0.420 + 0.225, 0.055 - 0.075], [0.118, 0.026, 0.114], 0.011).name = name + ' cuff';
     const glove = joint(elbow, name + ' glove', side * (0.066 - 0.087), -0.466 + 0.225, 0.060 - 0.075);
     box(glove, rubber, [0, -0.004, 0], [0.091, 0.123, 0.072], 0.031);
     const thumb = box(glove, rubber, [-side * 0.042, 0.001, 0.018], [0.029, 0.064, 0.036], 0.013);
@@ -395,6 +395,89 @@ function createGaitRig(root, helmet) {
       shoulder.rotation.x = arms[index].pitch;
       elbow.rotation.x = -arms[index].elbow;
     }
+  };
+}
+
+export function createCaptureTorso({ root, helmet }) {
+  const bodySpace = new Group();
+  const hinge = root.getObjectByName('Upper body pivot');
+  const left = root.getObjectByName('Left sleeve');
+  const right = root.getObjectByName('Right sleeve');
+  const helmetRest = helmet.position.clone();
+  const helmetOffset = helmetRest.clone().sub(hinge.position);
+  root.add(bodySpace);
+  bodySpace.add(hinge);
+
+  return {
+    shoulder(side) { return side > 0 ? left : right; },
+    pose({ torso, width, torsoWidth = width, torsoOffset = 0, helmetOnly }) {
+      const bodyFit = torsoWidth / width;
+      bodySpace.scale.set(bodyFit, 1, bodyFit);
+      bodySpace.position.z = torsoOffset;
+      for (const part of root.children) {
+        part.visible = !helmetOnly || part === helmet || (part === bodySpace && Boolean(torso?.side));
+      }
+      left.visible = torso?.side !== 1;
+      right.visible = torso?.side !== -1;
+      if (torso) {
+        hinge.rotation.set(torso.pitch, torso.yaw, torso.roll, 'YXZ');
+        helmet.position.copy(helmetOffset).applyQuaternion(hinge.quaternion)
+          .add(hinge.position).multiply(bodySpace.scale).add(bodySpace.position);
+        // Set the total yaw in suit space while the hood rides the torso pivot.
+        helmet.rotation.set(torso.pitch + helmet.rotation.x, 0.40 * torso.yaw, torso.roll, 'YXZ');
+      } else {
+        hinge.rotation.set(0, 0, 0);
+        helmet.position.copy(helmetRest);
+      }
+    },
+  };
+}
+
+export function createExplorationSuitFist({ root }, side) {
+  const name = side > 0 ? 'Left' : 'Right';
+  const glove = root.getObjectByName(name + ' glove').clone();
+  const cuff = root.getObjectByName(name + ' cuff').clone();
+  const rubber = glove.children[0].material.clone();
+  const seam = cuff.material.clone();
+  const fabric = root.getObjectByName(name + ' sleeve').children.find(object => object.isSkinnedMesh).material.clone();
+  const knuckle = new RoundedBoxGeometry(0.025, 0.028, 0.054, 2, 0.009);
+  const knuckles = [-0.032, -0.011, 0.011, 0.032].map((x, index) =>
+    part(glove, knuckle, rubber, [x, -0.059 + Math.abs(index - 1.5) * 0.004, 0.008]));
+  const fill = 0x242b33;
+  rubber.emissive.setHex(fill);
+  rubber.emissiveIntensity = 0.82;
+  rubber.roughness = 0.68;
+  seam.emissive.setHex(fill);
+  fabric.emissive.setHex(0x3a3320);
+  for (const material of [rubber, seam, fabric]) {
+    material.transparent = true;
+    material.depthTest = false;
+    material.depthWrite = false;
+  }
+
+  glove.position.set(0, 0, 0);
+  glove.children[0].scale.y = 0.86;
+  cuff.position.set(0, 0.052, 0);
+  cuff.material = seam;
+  glove.add(cuff);
+  for (const mesh of glove.children) {
+    if (mesh !== cuff) mesh.material = rubber;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.renderOrder = 3;
+  }
+  cuff.renderOrder = 2;
+  for (const mesh of knuckles) mesh.renderOrder = 4;
+
+  return {
+    root: glove,
+    wrist: cuff.position.clone(),
+    fabric,
+    dispose() {
+      glove.removeFromParent();
+      knuckle.dispose();
+      for (const material of [rubber, seam, fabric]) material.dispose();
+    },
   };
 }
 

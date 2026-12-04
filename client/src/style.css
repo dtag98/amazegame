@@ -143,6 +143,10 @@ main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; 
   background: #000;
   pointer-events: none;
 }
+#play:has(> .capture-blackout:not([hidden])) #leave-game {
+  position: relative;
+  z-index: 101;
+}
 #chat { display: flex; gap: .6rem; }
 #lobby-chat { display: flex; gap: .6rem; margin-top: .75rem; }
 #lobby-chat input { flex: 1; min-width: 0; }

@@ -1,5 +1,8 @@
-import { MathUtils, PCFSoftShadowMap, PerspectiveCamera, Vector3, WebGLRenderer } from 'three';
-import { createExplorationSuit } from '../src/exploration-suit.js';
+import {
+  Box3, BufferGeometry, CubicBezierCurve3, Float32BufferAttribute, Group, MathUtils,
+  Mesh, PCFSoftShadowMap, PerspectiveCamera, Vector3, WebGLRenderer,
+} from 'three';
+import { createCaptureTorso, createExplorationSuit, createExplorationSuitFist } from '../src/exploration-suit.js';
 import { availableWallClearance, suitFootprint, wallSuitPosition } from '../src/maze-presentation.js';
 import { createSuitLocomotion } from '../src/suit-locomotion.js';
 import { dimensions } from './maze.js';
@@ -7,10 +10,13 @@ import { createScene } from './scene.js';
 
 const viewFov = 75;
 const visorScreenWidth = 0.62;
+const visorScreenLimit = 0.96;
+const compactHoodRadius = 0.072;
+const strikeLensMargin = 0.015;
 // Reserve space for the furthest ankle target and its pitched boot, even when standing.
 const gaitSuitRadius = 0.82;
 
-export function visorZoom(visor, camera, point) {
+export function visorZoom(visor, camera, point, zoomOut = 0) {
   const positions = visor.geometry.getAttribute('position');
   let left = Infinity;
   let right = -Infinity;
@@ -26,8 +32,12 @@ export function visorZoom(visor, camera, point) {
     top = Math.max(top, point.y);
     bottom = Math.min(bottom, point.y);
   }
-  // Keep the visor on screen on unusually wide viewports.
-  return MathUtils.clamp(Math.min(2 * visorScreenWidth / (right - left), 1.9 / (top - bottom)), 0.35, 7);
+  const fit = MathUtils.clamp(Math.min(2 * visorScreenWidth / (right - left), 1.9 / (top - bottom)), 0.35, 7);
+  if (zoomOut === 0) return fit;
+
+  // Preserve the off-center visor within all four sides of the frame.
+  const furthestEdge = Math.max(-left, right, top, -bottom);
+  return Math.min(fit * (1 - zoomOut), visorScreenLimit / furthestEdge);
 }
 
 function disposeScene(scene) {
@@ -54,14 +64,204 @@ function disposeScene(scene) {
   for (const geometry of geometries) geometry.dispose();
 }
 
-export function setCaptureSuitPose(suit, maze, fittedRadius, { x, y, z, yaw, pitch, scale, helmetOnly }) {
+function fitCompactTorsoTravel(maze, x, z, dx, dz, torsoClearance) {
+  // The segment check pads each wall along both axes, while the torso fit is circular.
+  const clearance = Math.min(compactHoodRadius, torsoClearance * Math.SQRT1_2);
+  const start = { x, z };
+  const fits = fraction => maze.hasClearSegment(start, { x: x + dx * fraction, z: z + dz * fraction }, clearance);
+  if (fits(1)) return 1;
+
+  let clear = 0;
+  let blocked = 1;
+  for (let step = 0; step < 8; step++) {
+    const middle = (clear + blocked) / 2;
+    if (fits(middle)) clear = middle;
+    else blocked = middle;
+  }
+  return clear;
+}
+
+export function setCaptureSuitPose(suit, maze, fittedRadius, { x, y, z, yaw, pitch, scale, helmetOnly, torso }, captureTorso) {
   const width = helmetOnly ? scale : availableWallClearance(maze, x, z, fittedRadius) / fittedRadius;
   suit.root.position.set(x, y, z);
   suit.root.scale.set(width, scale, width);
   suit.root.rotation.y = yaw;
   suit.helmet.rotation.set(pitch, 0, 0);
-  suit.helmet.scale.y = width / scale;
-  for (const part of suit.root.children) part.visible = !helmetOnly || part === suit.helmet;
+  suit.helmet.scale.set(1, width / scale, 1);
+
+  const maxTorsoRadius = fittedRadius * scale;
+  const torsoClearance = helmetOnly && torso?.side !== undefined
+    ? availableWallClearance(maze, x, z, maxTorsoRadius) : width * fittedRadius;
+  const torsoScale = torsoClearance / fittedRadius;
+  const travel = (torso?.depth ?? 0) * torsoScale;
+  const forwardX = Math.sin(yaw);
+  const forwardZ = Math.cos(yaw);
+  let travelFraction = 1;
+  if (helmetOnly && travel !== 0) {
+    // Limit the whole signed path so shorter poses still ease into the deepest one.
+    const endTravel = (torso.depthLimit ?? torso.depth) * torsoScale;
+    travelFraction = fitCompactTorsoTravel(maze, x, z, forwardX * endTravel, forwardZ * endTravel, torsoClearance);
+  }
+  const traveled = travel * travelFraction;
+  const torsoOffset = traveled / width;
+  const torsoWidth = (traveled === 0 ? torsoClearance
+    : availableWallClearance(maze, x + forwardX * traveled, z + forwardZ * traveled, maxTorsoRadius)) / fittedRadius;
+  captureTorso.pose({ torso, width, torsoWidth, torsoOffset, helmetOnly });
+  if (helmetOnly && torso) {
+    const neck = suit.helmet.getWorldPosition(new Vector3());
+    const hoodFit = availableWallClearance(maze, neck.x, neck.z, compactHoodRadius) / compactHoodRadius;
+    suit.helmet.scale.setScalar(hoodFit);
+  }
+}
+
+function createCaptureSleeve(camera) {
+  const rings = 9;
+  const sides = 12;
+  const angles = Array.from({ length: sides }, (_, index) => index * 2 * Math.PI / sides);
+  const radial = angles.map(angle => [Math.cos(angle), Math.sin(angle)]);
+  const geometry = new BufferGeometry();
+  const positions = new Float32BufferAttribute(new Float32Array(rings * sides * 3), 3);
+  const indices = [];
+  for (let ring = 0; ring < rings - 1; ring++) {
+    for (let side = 0; side < sides; side++) {
+      const a = ring * sides + side;
+      const b = ring * sides + (side + 1) % sides;
+      indices.push(a, b, a + sides, b, b + sides, a + sides);
+    }
+  }
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', positions);
+  // Let the torso occlude the upper arm while the foreground cuff stays clear of walls.
+  const upperIndices = 3 * sides * 6;
+  geometry.addGroup(0, upperIndices, 0);
+  geometry.addGroup(upperIndices, indices.length - upperIndices, 1);
+  const mesh = new Mesh(geometry, null);
+  mesh.visible = false;
+  mesh.castShadow = mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
+  camera.add(mesh);
+
+  const curve = new CubicBezierCurve3();
+  const center = new Vector3();
+  const tangent = new Vector3();
+  const radialX = new Vector3();
+  const radialY = new Vector3();
+  const vertex = new Vector3();
+  const shoulderScale = new Vector3();
+  const elbowControl = new Vector3();
+  const lens = camera.near + strikeLensMargin;
+
+  return {
+    mesh,
+    pose(shoulder, fist, wrist, side, cock, elbowRelease) {
+      camera.worldToLocal(shoulder.getWorldPosition(curve.v0));
+      curve.v3.copy(wrist).applyMatrix4(fist.matrix);
+      shoulder.getWorldScale(shoulderScale);
+      const shoulderRadius = 0.096 * Math.max(shoulderScale.x, shoulderScale.z);
+      const cuffRadius = 0.054 * fist.scale.x;
+      const shoulderFit = Math.min(1, shoulderRadius / 0.096);
+
+      // The wrist end follows the cuff's axis as the elbow straightens.
+      const bend = (1 - 0.78 * elbowRelease) * Math.min(1, curve.v0.distanceTo(curve.v3) / 0.36);
+      curve.v1.copy(curve.v0).lerp(curve.v3, 0.42);
+      curve.v1.x += side * 0.115 * bend;
+      curve.v1.y -= 0.085 * bend;
+      curve.v1.z += 0.060 * elbowRelease * (1 - 0.50 * shoulderFit);
+      curve.v2.copy(wrist).add(vertex.set(0, 0.105, 0)).applyMatrix4(fist.matrix);
+      curve.v2.z = Math.min(curve.v2.z, -lens);
+
+      const elbowTuck = MathUtils.lerp(0.070, 0.112, shoulderFit);
+      elbowControl.set(-side * 0.040 * shoulderFit, -0.050 * shoulderFit, -elbowTuck).add(curve.v0);
+      // Solve the first control point so the loaded elbow sits one third along the sleeve.
+      elbowControl.multiplyScalar(27).addScaledVector(curve.v0, -8).addScaledVector(curve.v2, -6)
+        .sub(curve.v3).divideScalar(12);
+      curve.v1.lerp(elbowControl, cock * (1 - elbowRelease));
+      curve.v1.z = Math.min(curve.v1.z, -lens);
+
+      for (let ring = 0; ring < rings; ring++) {
+        const t = ring / (rings - 1);
+        curve.getPoint(t, center);
+        curve.getTangent(t, tangent);
+        radialX.set(1, 0, 0).addScaledVector(tangent, -tangent.x);
+        if (radialX.lengthSq() < 1e-4) radialX.set(0, 1, 0).addScaledVector(tangent, -tangent.y);
+        radialX.normalize();
+        radialY.crossVectors(tangent, radialX);
+        const paddedRadius = MathUtils.lerp(shoulderRadius, cuffRadius, t) * (1 + 0.22 * Math.sin(Math.PI * t));
+        const radius = Math.min(paddedRadius, Math.max(0, -center.z - lens));
+        for (const [index, [x, y]] of radial.entries()) {
+          vertex.copy(center).addScaledVector(radialX, x * radius).addScaledVector(radialY, y * radius);
+          positions.setXYZ(ring * sides + index, vertex.x, vertex.y, vertex.z);
+        }
+      }
+      positions.needsUpdate = true;
+      geometry.computeVertexNormals();
+    },
+    dispose() {
+      mesh.removeFromParent();
+      geometry.dispose();
+    },
+  };
+}
+
+export function createCaptureStrike(suit, camera, captureTorso) {
+  const fist = new Group();
+  fist.visible = false;
+  camera.add(fist);
+  const sleeve = createCaptureSleeve(camera);
+  let model;
+
+  return {
+    fist,
+    sleeve: sleeve.mesh,
+    pose(strike) {
+      fist.visible = sleeve.mesh.visible = Boolean(strike);
+      if (!strike) return;
+      const { raise, cock, elbowRelease, sweep, drive } = strike;
+      if (!model) {
+        // The screen position can cross center, but the cuff stays on this arm.
+        const side = strike.side;
+        const hand = createExplorationSuitFist(suit, side);
+        const upperFabric = hand.fabric.clone();
+        upperFabric.depthTest = true;
+        model = { ...hand, upperFabric, side, shoulder: captureTorso.shoulder(side), bounds: new Box3().setFromObject(hand.root, true) };
+        sleeve.mesh.material = [upperFabric, hand.fabric];
+        fist.add(model.root);
+      }
+      const { side } = model;
+
+      // A wall-fitted visor can need more zoom than the foreground hand does.
+      const zoomFit = Math.min(1, 1.65 * Math.min(camera.aspect, 1.85) / camera.zoom);
+      fist.scale.setScalar(0.82 * zoomFit);
+      fist.rotation.set(
+        -0.78 - 0.20 * raise + 0.10 * cock - 0.48 * sweep,
+        side * (0.50 - 0.08 * raise + 0.17 * cock - 0.48 * sweep),
+        side * (-0.94 + 0.18 * raise - 0.12 * cock + 0.62 * sweep),
+      );
+      fist.updateMatrix();
+      const { min, max } = model.bounds;
+      const { elements } = fist.matrix;
+      // Budget for the frontmost possible point even as the fist rotates into the lens.
+      const reach = Math.max(min.x * elements[2], max.x * elements[2]) +
+        Math.max(min.y * elements[6], max.y * elements[6]) + Math.max(min.z * elements[10], max.z * elements[10]);
+      const depth = Math.max(0.36 - 0.06 * raise + 0.10 * cock - 0.267 * drive, camera.near + strikeLensMargin + reach);
+      // Use the fitted visor zoom so the hand crosses the same part of the frame at any aspect ratio.
+      const halfHeight = depth * Math.tan(MathUtils.degToRad(camera.fov / 2)) / camera.zoom;
+      const arc = 4 * sweep * (1 - sweep);
+      const across = side * (1.55 - 0.88 * raise + 0.10 * cock - 0.86 * sweep + 0.10 * arc);
+      const vertical = -0.72 + 0.36 * raise + 0.04 * cock + 0.44 * sweep - 0.09 * arc;
+      fist.position.set(across * halfHeight * camera.aspect, vertical * halfHeight, -depth);
+      fist.updateMatrix();
+      sleeve.pose(model.shoulder, fist, model.wrist, side, cock, elbowRelease);
+    },
+    dispose() {
+      fist.removeFromParent();
+      sleeve.dispose();
+      model?.upperFabric.dispose();
+      model?.dispose();
+      model = undefined;
+    },
+  };
 }
 
 export function createMazeSuitLocomotion(suit, maze, fittedRadius, { mimic = false } = {}) {
@@ -115,6 +315,7 @@ export function createMazeView(host, maze) {
 
   const canvas = renderer.domElement;
   const suits = new Set();
+  const strikeRigs = new WeakMap();
   const projectedPoint = new Vector3();
   const lightAim = new Vector3();
   let fittedSuitRadius;
@@ -155,6 +356,9 @@ export function createMazeView(host, maze) {
       scene.add(suit.root);
       if (fitWalls || capture) fittedSuitRadius ??= suitFootprint(suit);
       const visor = capture ? suit.helmet.getObjectByName('Visor') : undefined;
+      const captureTorso = capture ? createCaptureTorso(suit) : undefined;
+      const strikeRig = capture ? createCaptureStrike(suit, camera, captureTorso) : undefined;
+      if (strikeRig) strikeRigs.set(visor, strikeRig);
       const gait = capture ? undefined : createMazeSuitLocomotion(suit, maze, fitWalls ? fittedSuitRadius : undefined, { mimic });
       let glove;
       let gloveMaterial;
@@ -164,7 +368,7 @@ export function createMazeView(host, maze) {
           suit.root.visible = Boolean(pose);
           if (!pose) return;
           if (capture) {
-            setCaptureSuitPose(suit, maze, fittedSuitRadius, pose);
+            setCaptureSuitPose(suit, maze, fittedSuitRadius, pose, captureTorso);
             return;
           }
           gait.setPose(pose, motion);
@@ -199,6 +403,10 @@ export function createMazeView(host, maze) {
         },
         dispose() {
           suits.delete(actor);
+          if (strikeRig) {
+            strikeRigs.delete(visor);
+            strikeRig.dispose();
+          }
           glove?.removeFromParent();
           gloveMaterial?.dispose();
           glove = gloveMaterial = undefined;
@@ -213,16 +421,26 @@ export function createMazeView(host, maze) {
       renderer.setAnimationLoop(callback);
     },
 
-    render({ x, z, yaw, pitch, roll = 0, visor, focus, framing = 0 }) {
+    render({ x, z, yaw, pitch, roll = 0, visor, focus, framing = 0, zoomOut = 0, strike }) {
       if (!contextAvailable()) return false;
       camera.position.set(x, dimensions.eyeHeight, z);
       camera.rotation.set(pitch, yaw, roll);
       setZoom(1);
-      if (visor && focus && framing > 0) {
+      const framed = visor && focus && framing > 0;
+      if (framed) {
         camera.updateMatrixWorld();
         visor.updateWorldMatrix(true, false);
-        setZoom(MathUtils.lerp(1, visorZoom(visor, camera, projectedPoint), framing));
-        aimCaptureLight(camera.worldToLocal(lightAim.copy(focus)), framing);
+        setZoom(MathUtils.lerp(1, visorZoom(visor, camera, projectedPoint, zoomOut), framing));
+      }
+      const strikeRig = visor && strikeRigs.get(visor);
+      strikeRig?.pose(strike);
+      if (framed) {
+        camera.worldToLocal(lightAim.copy(focus));
+        if (strike && strikeRig) {
+          lightAim.lerp(strikeRig.fist.position,
+            0.20 * strike.raise + 0.04 * strike.cock + 0.18 * strike.sweep + 0.30 * strike.drive);
+        }
+        aimCaptureLight(lightAim, framing);
       } else {
         aimCaptureLight();
       }
