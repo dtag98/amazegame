@@ -824,6 +824,9 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 45_000 }, async 
     const normal = await track(shotgunner.create('game'));
     await until(() => normal.state.phase === 'waiting');
     assert.notEqual(normal.state.shotgun, true);
+    const portraitUrl = room => `http://127.0.0.1:${port}/shotgun-jumpscare/${room.roomId}`;
+    const hostCookie = { Cookie: headersFor('shotgunner', shotgunnerId).Cookie };
+    assert.equal((await fetch(portraitUrl(normal), { headers: hostCookie })).status, 404);
     await normal.leave();
 
     const shotgunHost = await track(shotgunner.create('game', { shotgun: true }));
@@ -836,9 +839,18 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 45_000 }, async 
     assert.equal(await watchMembership(guestWatcher).request(), true);
     await until(() => shotgunHost.state.players?.size === 2 && shotgunGuest.state.shotgun === true);
     assert.equal(shotgunGuest.state.hostId, shotgunHost.sessionId);
+    assert.equal((await fetch(portraitUrl(shotgunHost), { headers: hostCookie })).status, 404);
     shotgunHost.send('lobby:restart-mode', 'manual');
     shotgunHost.send('lobby:start');
     await until(() => shotgunGuest.state.phase === 'started' && shotgunGuest.state.mimic);
+    assert.equal((await fetch(portraitUrl(shotgunHost))).status, 404);
+    assert.equal((await fetch(portraitUrl(shotgunHost), { headers: headersFor(shotgunGuestId) })).status, 404);
+    const portrait = await fetch(portraitUrl(shotgunHost), { headers: hostCookie });
+    assert.equal(portrait.status, 200);
+    assert.equal(portrait.headers.get('cache-control'), 'private, no-store');
+    assert.equal(portrait.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await portrait.arrayBuffer()).subarray(0, 8),
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
 
     const openSpawns = layout.flatMap((row, z) => [...row].flatMap((tile, x) =>
       tile === '.' ? [maze.cellCenter(z, x)] : []));
@@ -887,6 +899,7 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 45_000 }, async 
     const guestLeft = new Promise(resolve => shotgunGuest.onLeave(resolve));
     await shotgunHost.leave();
     assert.equal(await guestLeft, 4000);
+    assert.equal((await fetch(portraitUrl(shotgunHost), { headers: hostCookie })).status, 404);
     await until(() => !lobbies.some(lobby => lobby.id === shotgunHost.roomId));
     assert.equal(await watchMembership(guestWatcher).request(), false);
   });
