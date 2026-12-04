@@ -114,6 +114,12 @@ const gameServer = new Server({
 const memberships = new Map();
 const waitingLobbies = new Map();
 const directoryRooms = new Set();
+const shotgunnerAccountId = process.env.SHOTGUNNER_ACCOUNT_ID?.trim().toLowerCase();
+const shotgunnerConfigured = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(shotgunnerAccountId ?? '');
+
+function isShotgunner(id) {
+  return shotgunnerConfigured && id === shotgunnerAccountId;
+}
 
 function matchmakingAuth(_token, _options, context) {
   const identity = verifySession(context.headers);
@@ -138,6 +144,9 @@ class LobbyDirectory extends Room {
     this.onMessage('lobbies:request', client => client.send('lobbies', lobbySnapshot()));
     this.onMessage('dev:capabilities', client => {
       client.send('dev:capabilities', isDevAccount(client.userData?.sub));
+    });
+    this.onMessage('shotgun:capabilities', client => {
+      client.send('shotgun:capabilities', isShotgunner(client.userData?.sub));
     });
     this.onMessage('membership:request', (client, data) => {
       const requestId = data?.requestId;
@@ -233,7 +242,7 @@ defineTypes(Mimic, {
   x: 'number', z: 'number', yaw: 'number', lookPitch: 'number', revealed: 'boolean', stepMode: 'uint8', stepSpeed: 'number',
 });
 class GameState extends Schema {
-  constructor(capacity, dev) {
+  constructor(capacity, dev, shotgun) {
     super();
     this.players = new MapSchema();
     this.phase = 'waiting';
@@ -250,11 +259,12 @@ class GameState extends Schema {
     this.stepRange = 1;
     this.stepGain = 1;
     if (dev) this.dev = true;
+    if (shotgun) this.shotgun = true;
   }
 }
 defineTypes(GameState, {
   players: { map: Player }, phase: 'string', lobbyName: 'string', hostId: 'string', capacity: 'number',
-  mimic: Mimic, dev: 'boolean', spawnRevision: 'number',
+  mimic: Mimic, dev: 'boolean', shotgun: 'boolean', spawnRevision: 'number',
   restartMode: 'string', round: 'number', restartSeconds: 'number', restartFailed: 'boolean',
   finalView: Player, winnerName: 'string', lms: 'boolean', lmsSeconds: 'number', stepRange: 'number', stepGain: 'number',
 });
@@ -262,9 +272,12 @@ class GameRoom extends Room {
   static onAuth = matchmakingAuth;
 
   onCreate(options) {
+    const dev = options?.dev === true;
+    const shotgun = options?.shotgun === true;
+    if (dev && shotgun) throw new Error('Dev and Shotgun lobbies are separate.');
     this.maxClients = 16;
     this.matchPlayers = new Map();
-    this.setState(new GameState(this.maxClients, options?.dev === true));
+    this.setState(new GameState(this.maxClients, dev, shotgun));
     this.voice = installMimicVoice(this);
     if (this.state.dev) this.lobbyTools = installLobbyTools(this);
     this.onMessage('lobby:start', client => {
@@ -473,6 +486,7 @@ class GameRoom extends Room {
         count: players.size, capacity: this.maxClients,
         phase,
         ...(this.state.dev ? { dev: true } : {}),
+        ...(this.state.shotgun ? { shotgun: true } : {}),
       });
     } else if (!waitingLobbies.delete(this.roomId)) return;
     for (const directory of directoryRooms) directory.broadcast('lobbies', lobbySnapshot());
@@ -484,6 +498,7 @@ class GameRoom extends Room {
     if (this.state.phase === 'closed') throw new Error('This lobby is closed.');
     if (players.size >= this.maxClients) throw new Error('This lobby is full.');
     if (this.state.dev && !players.size && !isDevAccount(sub)) throw new Error('Developer account required.');
+    if (this.state.shotgun && !players.size && !isShotgunner(sub)) throw new Error('Shotgunner account required.');
     if (memberships.has(sub)) throw new Error('Your account is already in a lobby or game.');
     memberships.set(sub, client);
     client.userData = { sub, username, lastChat: 0 };
@@ -506,7 +521,17 @@ class GameRoom extends Room {
     if (memberships.get(sub) === client) memberships.delete(sub);
     const { players } = this.state;
     if (!players.delete(client.sessionId)) return;
+    if (this.state.phase === 'closed') return;
     if (client.sessionId === this.state.hostId) {
+      if (this.state.shotgun) {
+        this.state.hostId = '';
+        this.state.phase = 'closed';
+        this.restartTimer?.clear();
+        this.restartTimer = undefined;
+        this.publishLobby();
+        void this.disconnect();
+        return;
+      }
       this.state.hostId = players.keys().next().value ?? '';
       if (!players.size) {
         this.state.phase = 'closed';

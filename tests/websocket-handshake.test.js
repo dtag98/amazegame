@@ -24,6 +24,7 @@ const requireTransport = createRequire(requireGame.resolve('@colyseus/ws-transpo
 const WebSocket = requireTransport('ws');
 const maze = createMaze(layout);
 const radius = dimensions.playerRadius;
+const shotgunnerId = '663eecf7-f1c0-4be6-964e-9caccf133046';
 const positionOf = ({ x, z }) => ({ x, z });
 const distanceFrom = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const spawnKey = ({ x, z }) => `${x},${z}`;
@@ -85,7 +86,10 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
   await writeFile(publicKeyPath, publicKey.export({ type: 'spki', format: 'pem' }));
 
   const origin = 'http://localhost:8080';
-  const env = { ...process.env, PORT: '0', RENDER_EXTERNAL_URL: `${origin}/`, JWT_PUBLIC_KEY: publicKeyPath, DEV_ACCOUNT_IDS: 'developer' };
+  const env = {
+    ...process.env, PORT: '0', RENDER_EXTERNAL_URL: `${origin}/`, JWT_PUBLIC_KEY: publicKeyPath,
+    DEV_ACCOUNT_IDS: 'developer', SHOTGUNNER_ACCOUNT_ID: shotgunnerId,
+  };
   delete env.JWT_SECRET;
   delete env.PUBLIC_ORIGIN;
   const launcher = join(keyDirectory, 'start.mjs');
@@ -258,8 +262,8 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
       globalThis.WebSocket = nativeSocket;
     }
     const endpoint = `http://127.0.0.1:${port}/colyseus`;
-    const headersFor = name => ({ Origin: origin, Cookie: `session=${sign({ sub: name, username: name })}` });
-    const player = name => new Client(endpoint, { headers: headersFor(name) });
+    const headersFor = (name, id = name) => ({ Origin: origin, Cookie: `session=${sign({ sub: id, username: name })}` });
+    const player = (name, id) => new Client(endpoint, { headers: headersFor(name, id) });
     const connections = [];
     context.after(() => Promise.allSettled(connections.filter(room => room.connection?.isOpen).map(room => room.leave())));
     const track = async pending => {
@@ -795,5 +799,47 @@ test('Colyseus authenticates the WebSocket upgrade', { timeout: 35_000 }, async 
     manualGuest.send('round:restart');
     await until(() => manualGuest.state.round === 2 && !playerState(manualGuest).caught);
     assert.equal(playerState(manualGuest).capture, undefined);
+
+    const shotgunner = player('shotgunner', shotgunnerId);
+    const shotgunDirectory = await track(shotgunner.joinOrCreate('lobby-directory'));
+    shotgunDirectory.onMessage('lobbies', () => {});
+    const shotgunCapability = room => new Promise(resolve => {
+      room.onMessage('shotgun:capabilities', resolve);
+      room.send('shotgun:capabilities');
+    });
+    assert.equal(await shotgunCapability(shotgunDirectory), true);
+    assert.equal(await shotgunCapability(devDirectory), false);
+    assert.equal(await capability(shotgunDirectory), false);
+    await assert.rejects(player('shotgunner').create('game', { shotgun: true }), /Shotgunner account required/);
+    await assert.rejects(player('developer').create('game', { shotgun: true }), /Shotgunner account required/);
+    await assert.rejects(shotgunner.create('game', { dev: true, shotgun: true }), /Dev and Shotgun lobbies are separate/);
+
+    const normal = await track(shotgunner.create('game'));
+    await until(() => normal.state.phase === 'waiting');
+    assert.notEqual(normal.state.shotgun, true);
+    await normal.leave();
+
+    const shotgunHost = await track(shotgunner.create('game', { shotgun: true }));
+    await until(() => lobbies.some(lobby => lobby.id === shotgunHost.roomId && lobby.shotgun && !lobby.dev));
+    const shotgunGuestId = 'shotgun_guest';
+    const guestWatcher = await track(player(shotgunGuestId).joinOrCreate('lobby-directory'));
+    guestWatcher.onMessage('lobbies', () => {});
+    const shotgunGuest = await track(player(shotgunGuestId).joinById(shotgunHost.roomId));
+    assert.equal(await watchMembership(guestWatcher).request(), true);
+    await until(() => shotgunHost.state.players?.size === 2 && shotgunGuest.state.shotgun === true);
+    assert.equal(shotgunGuest.state.hostId, shotgunHost.sessionId);
+    shotgunHost.send('lobby:restart-mode', 'manual');
+    shotgunHost.send('lobby:start');
+    await until(() => shotgunGuest.state.phase === 'started' && shotgunGuest.state.mimic);
+    server.send({ roomId: shotgunHost.roomId, finishRound: true });
+    await until(() => shotgunGuest.state.phase === 'round-over');
+    shotgunHost.send('round:restart');
+    await until(() => shotgunGuest.state.round === 2 && !playerState(shotgunGuest, shotgunHost).caught);
+
+    const guestLeft = new Promise(resolve => shotgunGuest.onLeave(resolve));
+    await shotgunHost.leave();
+    assert.equal(await guestLeft, 4000);
+    await until(() => !lobbies.some(lobby => lobby.id === shotgunHost.roomId));
+    assert.equal(await watchMembership(guestWatcher).request(), false);
   });
 });
