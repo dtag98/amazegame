@@ -129,6 +129,7 @@ main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; 
 #play { display: grid; gap: .75rem; }
 .maze-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
 .maze-controls #leave-game { margin-inline-start: auto; }
+#fullscreen-hint { color: var(--muted); }
 #fullscreen-status { flex-basis: 100%; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
 #fullscreen-status:empty { position: absolute; }
 #maze-mic-status { flex-basis: 100%; margin: 0; color: var(--muted); }
@@ -154,12 +155,16 @@ main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; 
 #chat input { flex: 1; min-width: 0; }
 #messages { margin: 0; max-height: 180px; overflow: auto; overflow-wrap: anywhere; }
 
-#play:fullscreen {
+#game-root:fullscreen { overflow: auto; }
+#game-root:fullscreen:has(> #play:not([hidden])) { padding: 0; }
+#game-root:fullscreen:has(> #play:not([hidden])) > :not(#play) { display: none; }
+#game-root:fullscreen > #play {
+  height: 100%;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(10rem, 1fr) auto auto;
   padding: clamp(.75rem, 2vw, 1.5rem);
   overflow: auto;
   background: var(--page);
 }
-#play:fullscreen #scene { height: 100%; }
-#play:fullscreen #messages { max-height: min(6rem, 18vh); }
+#game-root:fullscreen #scene { height: 100%; }
+#game-root:fullscreen #messages { max-height: min(6rem, 18vh); }

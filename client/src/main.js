@@ -14,11 +14,12 @@ const logoutButton = document.querySelector('#logout');
 const playArea = document.querySelector('#play');
 const gameControlStatus = document.querySelector('#fullscreen-status');
 const gameFullscreen = createGameFullscreen({
-  container: playArea,
+  container: document.querySelector('#game-root'),
   button: document.querySelector('#toggle-fullscreen'),
   status: gameControlStatus,
+  hint: document.querySelector('#fullscreen-hint'),
 });
-const pointerLockError = 'Could not capture the mouse. Click Enter Maze to try again.';
+const pointerLockError = 'Could not capture the mouse. Click the maze to try again.';
 let csrf = '';
 let mazeView;
 let matchAudio;
@@ -44,7 +45,6 @@ const gameSession = createGameSession({
     playArea.hidden = false;
     mazeView = createMultiplayerMaze({
       host: document.querySelector('#scene'),
-      enterButton: document.querySelector('#enter-maze'),
       staminaBar: document.querySelector('#maze-stamina'),
       micButton: document.querySelector('#maze-mic'),
       micStatus: document.querySelector('#maze-mic-status'),
@@ -57,12 +57,21 @@ const gameSession = createGameSession({
         if (gameControlStatus.textContent === pointerLockError) gameControlStatus.textContent = '';
       },
     });
+    gameFullscreen.activate(room);
+    if (room.state.phase === 'started' && !room.state.players.get(room.sessionId)?.caught) {
+      gameFullscreen.enter(room);
+    }
   },
 });
 const lobbyFlow = createLobbyFlow({
   client: new Client(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/colyseus`),
   status,
   onAudioGesture: prepareMatchAudio,
+  onStartGesture: room => {
+    prepareMatchAudio();
+    gameFullscreen.enter(room);
+    return () => gameFullscreen.exit(room);
+  },
   onWaitingChat: message => appendChat('#lobby-messages', message),
   onAccount: () => {
     if (!logoutButton.hidden) accountArea.hidden = false;
@@ -73,10 +82,10 @@ const lobbyFlow = createLobbyFlow({
       lobbyFlow.leaveMatch(room, 'Could not display the game.');
     });
   },
-  onGameClosed: () => {
+  onGameClosed: room => {
     mazeView?.dispose();
     mazeView = undefined;
-    gameFullscreen.exit();
+    gameFullscreen.exit(room);
     gameSession.disconnect({ leave: false });
     playArea.hidden = true;
     document.querySelector('#messages').replaceChildren();

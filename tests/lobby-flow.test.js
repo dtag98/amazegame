@@ -29,6 +29,8 @@ function makeDocument() {
         this.parent = undefined;
       },
       replaceChildren() { this.children = []; },
+      contains(element) { return this === element || this.children.some(child => child.contains(element)); },
+      setAttribute() {},
       focus() { document.activeElement = this; },
       addEventListener(type, listener) { if (type === 'click') click = listener; },
       click() { if (!this.disabled) return click(); },
@@ -92,6 +94,9 @@ function makeFlow(t, timing = {}) {
   const second = makeRoom('second');
   const directories = [];
   const started = [];
+  const startGestures = [];
+  const cancelledStarts = [];
+  const closedRooms = [];
   let createCalls = 0;
   const joinOrder = [];
   let closed = 0;
@@ -101,6 +106,8 @@ function makeFlow(t, timing = {}) {
   const waiting = document.getElementById('waiting-lobby');
   const create = document.getElementById('create-lobby');
   const start = document.getElementById('start-lobby');
+  const leave = document.getElementById('leave-lobby');
+  const list = document.getElementById('lobby-list');
   const flow = createLobbyFlow({
     client: {
       async joinOrCreate(roomName) {
@@ -113,6 +120,10 @@ function makeFlow(t, timing = {}) {
         joinOrder.push('create request');
         return [first, second][createCalls++];
       },
+      async joinById(id) {
+        assert.equal(id, 'test-lobby');
+        return first;
+      },
     },
     timing: {
       leaveTimeoutMs: 650,
@@ -123,9 +134,13 @@ function makeFlow(t, timing = {}) {
     },
     status,
     onAudioGesture() { joinOrder.push('audio gesture'); },
+    onStartGesture(room) {
+      startGestures.push({ room, sent: room.messages.filter(({ type }) => type === 'lobby:start').length });
+      return () => cancelledStarts.push(room);
+    },
     onAccount() { accountReturns++; },
     onStart(room) { started.push(room); },
-    onGameClosed() { closed++; },
+    onGameClosed(room) { closed++; closedRooms.push(room); },
   });
   t.after(() => {
     flow.close();
@@ -133,7 +148,8 @@ function makeFlow(t, timing = {}) {
   });
 
   return {
-    create, start, flow, first, second, started, status, browser, waiting, directories, joinOrder,
+    create, start, leave, list, flow, first, second, started, status, browser, waiting, directories, joinOrder,
+    startGestures, cancelledStarts, closedRooms,
     get createCalls() { return createCalls; },
     get closed() { return closed; },
     get accountReturns() { return accountReturns; },
@@ -164,6 +180,67 @@ test('match audio is unlocked from the lobby click before the create request', a
   const flow = makeFlow(t);
   await flow.startFirstMatch();
   assert.deepEqual(flow.joinOrder, ['audio gesture', 'create request']);
+});
+
+test('a host gesture runs before the start request and transfers to the game on server confirmation', async t => {
+  const h = makeFlow(t);
+  await h.flow.open();
+  await h.create.click();
+  h.start.click();
+  h.start.click();
+  assert.deepEqual(h.startGestures, [{ room: h.first, sent: 0 }]);
+  assert.deepEqual(h.started, []);
+  assert.equal(h.waiting.hidden, false);
+
+  h.first.publish('started');
+  h.first.publish('started');
+  h.first.publish('round-over');
+  h.first.publish('started');
+  assert.deepEqual(h.started, [h.first]);
+  assert.equal(h.waiting.hidden, true);
+  h.flow.leaveMatch(h.first);
+  assert.deepEqual(h.cancelledStarts, []);
+  assert.deepEqual(h.closedRooms, [h.first]);
+  h.first.acknowledgeLeave(consented);
+});
+
+test('guests enter once when the started room includes their local player', async t => {
+  const h = makeFlow(t);
+  const { first } = h;
+  first.state.hostId = 'host';
+  const local = first.state.players.get(first.sessionId);
+  first.state.players.delete(first.sessionId);
+  first.state.players.set('host', { username: 'Host' });
+  await h.flow.open();
+  h.directories[0].receive('lobbies', [{ id: 'test-lobby', name: 'Lobby', host: 'Host', count: 1, capacity: 16 }]);
+  await h.list.firstElementChild.lastElementChild.click();
+  first.publish('started');
+  assert.deepEqual(h.started, []);
+
+  first.state.players.set(first.sessionId, local);
+  first.publish('started');
+  first.publish('started');
+  assert.deepEqual(h.started, [first]);
+  assert.deepEqual(h.startGestures, []);
+  assert.equal(h.browser.hidden, true);
+});
+
+test('a rejected or abandoned host start cancels only its pending gesture', async t => {
+  const h = makeFlow(t);
+  await h.flow.open();
+  await h.create.click();
+  h.start.click();
+  h.first.receive('lobby:error', 'Could not start the maze.');
+  assert.deepEqual(h.cancelledStarts, [h.first]);
+  assert.equal(h.start.disabled, false);
+
+  h.start.click();
+  h.leave.click();
+  h.first.publish('started');
+  assert.deepEqual(h.cancelledStarts, [h.first, h.first]);
+  assert.deepEqual(h.started, []);
+  assert.deepEqual(h.closedRooms, []);
+  h.first.acknowledgeLeave(consented);
 });
 
 function membershipRequests(directory) {

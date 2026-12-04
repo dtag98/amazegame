@@ -12,7 +12,7 @@
    docker compose up --build
    ```
 
-4. Open [http://localhost:8080](http://localhost:8080). Create an account, sign in, and select **Connect to Game**. Join or create a lobby. The host selects **Start Game**, then each player selects **Enter Maze**.
+4. Open [http://localhost:8080](http://localhost:8080). Create an account, sign in, and select **Connect to Game**. Join or create a lobby. When the host selects **Start Game**, the maze opens for everyone. Use WASD to move and click the maze for mouse look. Press F to toggle fullscreen or Esc to exit it.
 
 [`docker-compose.yml`](docker-compose.yml) starts Nginx, authentication, the game server, and PostgreSQL. Nginx runs inside Docker Compose and serves the app on port **8080**. Compose automatically loads [`nginx/default.conf`](nginx/default.conf) into the Nginx container to route web, authentication, and WebSocket requests.
 

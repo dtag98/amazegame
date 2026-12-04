@@ -72,10 +72,16 @@ function editable(target) {
   return target?.isContentEditable || target?.closest?.('input, textarea, select');
 }
 
-export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton, micStatus, room, audioContext, sendInput, onLockError, onLockAcquired, onReplayStatus }) {
+function hasCameraPose(player) {
+  return player && [player.x, player.z, player.yaw, player.pitch].every(Number.isFinite);
+}
+
+export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, room, audioContext, sendInput, onLockError, onLockAcquired, onReplayStatus }) {
   const maze = createMaze(layout);
   const view = createMazeView(host, maze);
   const { canvas } = view;
+  canvas.tabIndex = 0;
+  canvas.setAttribute('aria-label', 'Maze');
   const actors = new Map();
   const heldKeys = new Set();
   const listeners = new AbortController();
@@ -91,9 +97,9 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   let pitch = 0;
   let lastLiveView;
   let lastFrame = performance.now();
-  let lockRequested = false;
-  let returnFocusOnUnlock = false;
-  let inputActive = false;
+  let lockRequest;
+  let lockedForPlay = false;
+  let enteredMatch = false;
   let caught = false;
   let spectating = false;
   let aliveRound;
@@ -134,8 +140,9 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   });
 
   const hasLock = () => document.pointerLockElement === canvas;
-  const canPlay = () => localPlayer && !caught && !capture.blocksControls && hasLock() && !editable(document.activeElement);
-  const playing = () => inputActive && canPlay();
+  const isLive = () => enteredMatch && localPlayer && !caught && room.state.phase === 'started';
+  const playing = () => !disposed && isLive() && !capture.blocksControls &&
+    !document.hidden && document.hasFocus() && !editable(document.activeElement);
   const removeDevSnapshots = room.state.dev
     ? room.onMessage('dev:snapshot', async data => {
       if (caught || room.state.hostId !== room.sessionId) return;
@@ -185,9 +192,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
 
   function clearInput() {
     heldKeys.clear();
-    if (!inputActive) return;
-    inputActive = false;
-    if (localPlayer) sendMovement();
+    if (isLive()) sendMovement();
   }
 
   function updateControls() {
@@ -195,8 +200,6 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     const obscured = capture.blocksControls;
     voice.setPlaying(Boolean(active));
     tools?.update();
-    enterButton.hidden = Boolean(active || caught);
-    enterButton.disabled = !localPlayer || obscured;
     staminaBar.value = localPlayer?.stamina ?? 1;
     staminaBar.hidden = !active || staminaBar.value >= 1;
     micButton.hidden = micStatus.hidden = !localPlayer;
@@ -226,7 +229,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   }
 
   function snapCamera(player) {
-    if (!player) return;
+    if (!hasCameraPose(player)) return;
     cameraPosition.x = player.x;
     cameraPosition.z = player.z;
     yaw = angleDifference(0, player.yaw);
@@ -265,14 +268,24 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
 
   function stopPlaying() {
     clearInput();
+    if (lockRequest) lockRequest.canceled = true;
+    lockedForPlay = false;
     if (hasLock()) document.exitPointerLock();
     updateControls();
   }
 
   function syncState(state) {
+    if (disposed) return;
     const players = state?.players;
     const local = players?.get(room.sessionId);
-    if (!local) return;
+    if (!local || (!local.caught && !hasCameraPose(local))) {
+      if (localPlayer) {
+        localPlayer = undefined;
+        stopPlaying();
+      }
+      return;
+    }
+    const entering = !enteredMatch && !local.caught && state.phase === 'started';
     if (round !== state.round) {
       round = state.round;
       lastLiveView = undefined;
@@ -291,7 +304,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       mimic?.dispose();
       mimic = undefined;
     }
-    if (!localPlayer && !local.caught) snapCamera(local);
+    if (!local.caught && (!localPlayer || entering)) snapCamera(local);
     localPlayer = local;
     if (!local.caught) aliveRound = round;
 
@@ -312,8 +325,6 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
           music.setPaused(true);
         }
       }
-      lockRequested = false;
-      returnFocusOnUnlock = false;
       stopPlaying();
     } else if (!local.caught && caught) {
       caught = false;
@@ -375,52 +386,56 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
       mimic.dispose();
       mimic = undefined;
     }
+    if (entering) {
+      enteredMatch = true;
+      if (!document.hidden && document.hasFocus()) canvas.focus({ preventScroll: true });
+      sendMovement();
+      if (audioContext) unlockAudio();
+    }
     updateControls();
   }
 
-  function showLockError() {
-    if (!lockRequested) return;
-    lockRequested = false;
-    onLockError?.();
+  function failLockRequest(request) {
+    if (!request || lockRequest !== request) return;
+    lockRequest = undefined;
+    if (!disposed && !request.canceled) onLockError?.();
   }
 
-  listen(enterButton, 'click', async () => {
-    if (!localPlayer || caught || capture.blocksControls || hasLock() || lockRequested) return;
+  listen(canvas, 'click', async () => {
+    if (!localPlayer || capture.blocksControls || document.hidden) return;
     unlockAudio();
-    enterButton.focus();
-    lockRequested = true;
+    if (hasLock() || lockRequest || !isLive()) return;
+    canvas.focus({ preventScroll: true });
+    if (!playing()) return;
+    const request = { canceled: false };
+    lockRequest = request;
     try {
       await canvas.requestPointerLock();
-      if (hasLock() && (disposed || caught || capture.blocksControls)) document.exitPointerLock();
+      if (disposed && hasLock()) document.exitPointerLock();
     } catch {
-      if (!disposed) showLockError();
+      failLockRequest(request);
     }
   });
-  listen(document, 'pointerlockerror', showLockError);
+  listen(document, 'pointerlockerror', () => failLockRequest(lockRequest));
   listen(document, 'pointerlockchange', () => {
     if (hasLock()) {
-      lockRequested = false;
-      if (canPlay() && !inputActive) {
-        inputActive = true;
-        returnFocusOnUnlock = true;
-        sendMovement();
+      const request = lockRequest;
+      lockRequest = undefined;
+      if (playing() && !request?.canceled) {
+        lockedForPlay = true;
         onLockAcquired?.();
-      } else if (!canPlay()) {
+      } else {
         document.exitPointerLock();
       }
-    } else {
+    } else if (lockedForPlay) {
+      lockedForPlay = false;
       clearInput();
+      if (playing() && document.activeElement === document.body) canvas.focus({ preventScroll: true });
     }
     updateControls();
-    if (!hasLock() && returnFocusOnUnlock) {
-      returnFocusOnUnlock = false;
-      if (!enterButton.hidden && document.hasFocus() && document.activeElement === document.body) {
-        enterButton.focus({ preventScroll: true });
-      }
-    }
   });
   listen(document, 'mousemove', event => {
-    if (!playing()) return;
+    if (!lockedForPlay || !hasLock() || !playing()) return;
     yaw = angleDifference(0, yaw - event.movementX * mouseSensitivity);
     pitch = Math.max(-pitchLimit, Math.min(pitchLimit, pitch - event.movementY * mouseSensitivity));
   });
@@ -437,7 +452,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     }
     if (!playing() || editable(event.target) || !movementKeys.has(event.code)) return;
     event.preventDefault();
-    if (heldKeys.has(event.code)) return;
+    if (event.repeat || heldKeys.has(event.code)) return;
     heldKeys.add(event.code);
     sendMovement();
   });
@@ -445,14 +460,16 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     if (heldKeys.delete(event.code)) sendMovement();
   });
   listen(window, 'blur', stopPlaying);
+  listen(window, 'focus', updateControls);
   listen(document, 'focusin', event => {
     if (editable(event.target)) stopPlaying();
+    else updateControls();
   });
   listen(document, 'visibilitychange', () => {
     if (document.hidden) {
       capture.skip();
       stopPlaying();
-    }
+    } else updateControls();
   });
 
   room.onStateChange(syncState);
@@ -462,7 +479,7 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
   try {
     updateControls();
     syncState(room.state);
-    if (audioContext) {
+    if (audioContext && !enteredMatch) {
       if (room.state.phase === 'started') unlockAudio();
       else {
         void voice.unlock();
@@ -566,7 +583,6 @@ export function createMultiplayerMaze({ host, enterButton, staminaBar, micButton
     mimic = undefined;
     localPlayer = undefined;
     lastLiveView = undefined;
-    enterButton.hidden = true;
     staminaBar.hidden = true;
   }
 

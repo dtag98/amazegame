@@ -1,7 +1,7 @@
 const consentedClose = 4000;
 const defaultLeaveMessage = 'You left the lobby or game. Choose a lobby to rejoin.';
 
-export function createLobbyFlow({ client, status, onAccount, onStart, onGameClosed, onWaitingChat, onAudioGesture, timing = {} }) {
+export function createLobbyFlow({ client, status, onAccount, onStart, onStartGesture, onGameClosed, onWaitingChat, onAudioGesture, timing = {} }) {
   const {
     leaveTimeoutMs = 1500,
     recoveryTimeoutMs = 10000,
@@ -32,6 +32,13 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
   let busy = false;
   let epoch = 0;
   let started = false;
+  let cancelStartGesture;
+
+  function cancelPendingStart() {
+    const cancel = cancelStartGesture;
+    cancelStartGesture = undefined;
+    cancel?.();
+  }
 
   function setText(element, value) {
     if (element.textContent !== value) element.textContent = value;
@@ -95,6 +102,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     if (state.phase === 'started' || state.phase === 'round-over') {
       if (started) return;
       started = true;
+      cancelStartGesture = undefined;
       waiting.hidden = true;
       browser.hidden = true;
       status.textContent = '';
@@ -154,6 +162,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
       start.disabled = false;
       joined.onMessage('lobby:error', message => {
         if (room !== joined) return;
+        cancelPendingStart();
         start.disabled = false;
         status.textContent = message;
       });
@@ -178,13 +187,14 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     }
   }
 
-  function closeGame() {
+  function closeGame(active) {
     if (!started) return;
     started = false;
-    onGameClosed();
+    onGameClosed(active);
   }
 
   function beginExit(active, message = defaultLeaveMessage) {
+    cancelPendingStart();
     leaving = { room: active, message, controller: new AbortController(), verifyMembership: false };
     create.disabled = leave.disabled = true;
     if (createDev) createDev.disabled = true;
@@ -197,7 +207,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     if (!active || active !== room || leaving) return;
     const exit = beginExit(active, message);
     exit.timer = setTimeout(() => forceRoomLeave(exit), leaveTimeoutMs);
-    closeGame();
+    closeGame(active);
     if (active.connection?.isOpen !== false) {
       // Colyseus acknowledges a consented leave after the server removes the membership.
       void active.leave().catch(() => forceRoomLeave(exit));
@@ -224,7 +234,7 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     room = undefined;
     clearTimeout(exit.timer);
     exit.verifyMembership ||= code !== consentedClose;
-    closeGame();
+    closeGame(active);
     void recoverExit(exit);
   }
 
@@ -366,9 +376,18 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
     input.value = '';
   });
   start.addEventListener('click', () => {
-    if (!room || leaving || start.disabled) return;
+    const active = room;
+    if (!active || leaving || start.disabled || active.connection?.isOpen === false ||
+        active.state.phase !== 'waiting' || active.state.hostId !== active.sessionId) return;
     start.disabled = true;
-    room.send('lobby:start');
+    try {
+      cancelStartGesture = onStartGesture?.(active);
+      active.send('lobby:start');
+    } catch {
+      cancelPendingStart();
+      start.disabled = false;
+      status.textContent = 'Could not start the maze. Try again.';
+    }
   });
   leave.addEventListener('click', () => leaveRoom(room));
 
@@ -391,9 +410,10 @@ export function createLobbyFlow({ client, status, onAccount, onStart, onGameClos
       const interrupted = Boolean(leaving);
       clearTimeout(leaving?.timer);
       leaving?.controller.abort();
+      cancelPendingStart();
       room = directory = leaving = undefined;
       returnedMessage = undefined;
-      closeGame();
+      closeGame(active);
       closeConnection(active, interrupted ? false : undefined);
       closeConnection(joined);
       leave.disabled = false;

@@ -6,7 +6,7 @@
     <title>Amaze Game</title>
   </head>
   <body>
-    <main>
+    <main id="game-root">
       <h1>Amaze Game</h1>
       <section id="auth">
         <form id="register">
@@ -63,10 +63,10 @@
       </section>
       <section id="play" hidden>
         <div class="maze-controls">
-          <button id="enter-maze" type="button">Enter Maze</button>
           <button id="maze-mic" type="button" aria-pressed="false" aria-describedby="maze-mic-status">Turn mic on</button>
           <span id="mic-indicator" class="mic-indicator" data-signal="muted" hidden>Mic muted</span>
-          <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="play">Fullscreen</button>
+          <button id="toggle-fullscreen" class="secondary" type="button" aria-controls="game-root">Fullscreen</button>
+          <small id="fullscreen-hint" hidden>Press F for fullscreen</small>
           <progress id="maze-stamina" max="1" value="1" aria-label="Sprint stamina" hidden></progress>
           <button id="leave-game" class="secondary" type="button">Leave Game</button>
           <button id="switch-player" type="button" hidden>Switch Player</button>
@@ -76,7 +76,7 @@
           <p id="fullscreen-status" role="status"></p>
           <p id="maze-mic-status" role="status"></p>
         </div>
-        <p class="maze-instructions">WASD to move, Left Shift to sprint, V to toggle the mic, Escape to release the mouse.</p>
+        <p class="maze-instructions">WASD to move, Left Shift to sprint, V to toggle the mic. Click the maze for mouse look. Esc releases the mouse and exits fullscreen.</p>
         <div id="scene"></div>
         <form id="chat" hidden>
           <input name="message" maxlength="200" aria-label="Chat message" placeholder="Chat">
