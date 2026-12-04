@@ -33,6 +33,23 @@ function ease(progress) {
   return MathUtils.smoothstep(progress, 0, 1);
 }
 
+export function createPortraitCapturePresentation(overlay, portrait) {
+  return {
+    durationMs: 500,
+    render() {
+      if (!portrait.isConnected) {
+        overlay.append(portrait);
+        overlay.style.opacity = '1';
+        overlay.hidden = false;
+      }
+      return true;
+    },
+    dispose() {
+      portrait.remove();
+    },
+  };
+}
+
 function capturePlan(maze, snapshot, lastLiveView) {
   if (!snapshot) return undefined;
   const { playerX, playerZ, playerYaw, playerPitch, mimicX, mimicZ, mimicYaw, mimicPitch } = snapshot;

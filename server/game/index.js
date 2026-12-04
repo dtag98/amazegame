@@ -4,7 +4,8 @@ import jwt from 'jsonwebtoken';
 import { readFileSync } from 'node:fs';
 import { createServer, request as httpProxyRequest } from 'node:http';
 import { request as httpsProxyRequest } from 'node:https';
-import { Server, Room } from '@colyseus/core';
+import { fileURLToPath } from 'node:url';
+import { matchMaker, Server, Room } from '@colyseus/core';
 import { Schema, MapSchema, defineTypes } from '@colyseus/schema';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { layout } from '../../shared/maze/layout.js';
@@ -32,8 +33,11 @@ if (!jwtSecret && !publicKeyPath) {
 const verificationKey = jwtSecret ?? readFileSync(publicKeyPath, 'utf8');
 
 function verifySession(headers) {
-  if (headers.origin !== origin) return null;
-  const token = headers.cookie?.split(';').map(cookie => cookie.trim())
+  return headers.origin === origin ? verifySessionCookie(headers.cookie) : null;
+}
+
+function verifySessionCookie(cookies) {
+  const token = cookies?.split(';').map(cookie => cookie.trim())
     .find(cookie => cookie.startsWith('session='))?.slice(8);
   if (!token) return null;
 
@@ -121,6 +125,22 @@ const shotgunnerConfigured = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.tes
 function isShotgunner(id) {
   return shotgunnerConfigured && id === shotgunnerAccountId;
 }
+
+const jumpscarePath = fileURLToPath(new URL('./private/shotgun-jumpscare.png', import.meta.url));
+app.get('/shotgun-jumpscare/:roomId', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const identity = verifySessionCookie(req.headers.cookie);
+  if (!isShotgunner(identity?.sub)) return res.sendStatus(404);
+
+  const host = memberships.get(identity.sub);
+  const room = matchMaker.getLocalRoomById(req.params.roomId);
+  const state = room?.state;
+  if (!host || !state?.shotgun || (state.phase !== 'started' && state.phase !== 'round-over') ||
+      room.clients.getById(state.hostId) !== host ||
+      !state.players.has(state.hostId)) return res.sendStatus(404);
+
+  res.sendFile(jumpscarePath, { cacheControl: false });
+});
 
 function matchmakingAuth(_token, _options, context) {
   const identity = verifySession(context.headers);

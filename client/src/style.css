@@ -146,6 +146,7 @@ main:has(> #play:not([hidden])) { min-height: 0; margin: 2rem auto; padding: 0; 
   background: #000;
   pointer-events: none;
 }
+.capture-portrait { display: block; width: 100%; height: 100%; object-fit: contain; }
 #play:has(> .capture-blackout:not([hidden])) #leave-game {
   position: relative;
   z-index: 101;

@@ -3,7 +3,7 @@ import { enemySettings } from '../../shared/maze/enemy.js';
 import { layout } from '../../shared/maze/layout.js';
 import { createMaze, dimensions } from '../../shared/maze/maze.js';
 import { mimicFootstepRange, stepModes } from '../../shared/maze/movement-audio.js';
-import { createCapturePresentation } from './capture-presentation.js';
+import { createCapturePresentation, createPortraitCapturePresentation } from './capture-presentation.js';
 import { createCapturePunch } from './capture-punch.js';
 import { createCaptureTransition } from './capture-transition.js';
 import { createMatchFootsteps } from './match-footsteps.js';
@@ -135,6 +135,15 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
   overlay.hidden = true;
   overlay.setAttribute('aria-hidden', 'true');
   panel.append(overlay);
+  const isShotgunHost = room.state.shotgun && room.state.hostId === room.sessionId;
+  let capturePortrait;
+  if (isShotgunHost) {
+    capturePortrait = new Image();
+    capturePortrait.alt = '';
+    capturePortrait.className = 'capture-portrait';
+    capturePortrait.src = `${import.meta.env.BASE_URL}shotgun-jumpscare/${encodeURIComponent(room.roomId)}`;
+    void capturePortrait.decode().catch(() => {});
+  }
   const capture = createCaptureTransition({
     overlay, canvas, punch,
     onPrepare: () => syncState(room.state),
@@ -149,8 +158,7 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
   const isLive = () => enteredMatch && localPlayer && !caught && room.state.phase === 'started';
   const playing = () => !disposed && isLive() && !capture.blocksControls &&
     !document.hidden && document.hasFocus() && !editable(document.activeElement);
-  const hasShotgun = () => room.state.shotgun && room.state.hostId === room.sessionId && isLive() &&
-    !capture.blocksControls;
+  const hasShotgun = () => isShotgunHost && isLive() && !capture.blocksControls;
   const removeShotgunShots = room.state.shotgun ? room.onMessage('shotgun:shot', shot => {
     if (shot.round !== room.state.round) return;
     const local = shot.hostId === room.sessionId;
@@ -352,7 +360,11 @@ export function createMultiplayerMaze({ host, staminaBar, micButton, micStatus, 
         captureRound = round;
         if (!document.hidden) {
           const pose = snapshot?.toJSON?.() ?? snapshot;
-          capture.start(createCapturePresentation(view, maze, pose, lastLiveView));
+          const portraitReady = capturePortrait?.complete && capturePortrait.naturalWidth > 0;
+          const presentation = snapshot && portraitReady
+            ? createPortraitCapturePresentation(overlay, capturePortrait)
+            : createCapturePresentation(view, maze, pose, lastLiveView);
+          capture.start(presentation);
           voice.setCapturePaused(true);
           music.setPaused(true);
         }
