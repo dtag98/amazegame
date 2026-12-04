@@ -5,7 +5,7 @@ import {
 import { createCaptureTorso, createExplorationSuit, createExplorationSuitFist } from '../src/exploration-suit.js';
 import { availableWallClearance, suitFootprint, wallSuitPosition } from '../src/maze-presentation.js';
 import { createSuitLocomotion } from '../src/suit-locomotion.js';
-import { createShotgunView } from '../src/shotgun-view.js';
+import { createShotgunModel, createShotgunView } from '../src/shotgun-view.js';
 import { dimensions } from './maze.js';
 import { createScene } from './scene.js';
 
@@ -297,6 +297,40 @@ export function createMazeSuitLocomotion(suit, maze, fittedRadius, { mimic = fal
   };
 }
 
+function mountShotgun(root) {
+  const shoulder = root.getObjectByName('Right sleeve');
+  const elbow = root.getObjectByName('Right elbow');
+  const glove = root.getObjectByName('Right glove');
+  const mount = new Group();
+  const shotgun = createShotgunModel();
+  for (const { material } of shotgun.children) {
+    material.emissive.copy(material.color);
+    material.emissiveIntensity = 0.2;
+  }
+  const gripScale = 0.82;
+  shotgun.scale.setScalar(gripScale);
+  // The suit faces +Z and the model points down -Z. Center the grip in the glove.
+  shotgun.rotation.y = Math.PI;
+  shotgun.position.set(0, 0.115 * gripScale, 0.115 * gripScale);
+  mount.add(shotgun);
+  root.add(mount);
+
+  return {
+    setPitch(pitch) {
+      const aim = MathUtils.clamp(pitch, -0.68, 0.68);
+      shoulder.rotation.x = -0.63 + aim * 0.5;
+      elbow.rotation.x = -0.93;
+      glove.getWorldPosition(mount.position);
+      root.worldToLocal(mount.position);
+      mount.rotation.x = aim;
+    },
+    dispose() {
+      mount.removeFromParent();
+      disposeScene(mount);
+    },
+  };
+}
+
 export function createMazeView(host, maze) {
   const renderer = new WebGLRenderer({ antialias: true });
   renderer.shadowMap.enabled = true;
@@ -381,7 +415,7 @@ export function createMazeView(host, maze) {
       if (shotTracers) shotTracers.visible = false;
     },
 
-    addSuit({ fitWalls = false, capture = false, mimic = false } = {}) {
+    addSuit({ fitWalls = false, capture = false, mimic = false, holdsShotgun = false } = {}) {
       const suit = createExplorationSuit({ height: 1.7 });
       suit.helmet.rotation.order = 'YXZ';
       scene.add(suit.root);
@@ -391,6 +425,7 @@ export function createMazeView(host, maze) {
       const strikeRig = capture ? createCaptureStrike(suit, camera, captureTorso) : undefined;
       if (strikeRig) strikeRigs.set(visor, strikeRig);
       const gait = capture ? undefined : createMazeSuitLocomotion(suit, maze, fitWalls ? fittedSuitRadius : undefined, { mimic });
+      const heldShotgun = holdsShotgun ? mountShotgun(suit.root) : undefined;
       let glove;
       let gloveMaterial;
       const actor = {
@@ -403,6 +438,7 @@ export function createMazeView(host, maze) {
             return;
           }
           gait.setPose(pose, motion);
+          heldShotgun?.setPitch(pose.pitch);
         },
         resetLocomotion() {
           gait?.reset();
@@ -441,6 +477,7 @@ export function createMazeView(host, maze) {
           glove?.removeFromParent();
           gloveMaterial?.dispose();
           glove = gloveMaterial = undefined;
+          heldShotgun?.dispose();
           suit.dispose();
         },
       };
