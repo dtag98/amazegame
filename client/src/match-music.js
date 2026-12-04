@@ -141,7 +141,7 @@ export function createMatchMusic({ ambient, chase, volume = 0.2, audioContext })
   return {
     async unlock() {
       if (disposed || typeof globalThis.AudioContext !== 'function') return;
-      // The caller invokes unlock from the Enter Maze gesture, before requesting pointer lock.
+      // A click on the maze retries audio before requesting pointer lock.
       try {
         if (!context) {
           context = audioContext ?? new AudioContext();
